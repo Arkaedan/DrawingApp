@@ -1,10 +1,13 @@
 package app.drawingapp
 
 import android.app.Application
+import android.content.Context
 import android.util.Log
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
@@ -175,17 +178,22 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
     var canRedo by mutableStateOf(false)
         private set
 
+    // Tool settings are remembered between sessions (see rememberToolSettings).
+    private val prefs = app.getSharedPreferences("tools", Context.MODE_PRIVATE)
+
     /** ARGB colour of the pen. */
-    var penColor by mutableIntStateOf(Palette.colors.first())
+    var penColor by mutableIntStateOf(prefs.getInt(KEY_PEN_COLOR, Palette.colors.first()))
 
     /** Pen thickness in dp at 100% zoom. Fixed on the drawing, whatever the zoom level. */
-    var penSizeDp by mutableFloatStateOf(4f)
+    var penSizeDp by mutableFloatStateOf(prefs.getFloat(KEY_PEN_SIZE, 4f))
 
     var tool by mutableStateOf(Tool.Pen)
-    var eraseMode by mutableStateOf(EraseMode.RubOut)
+    var eraseMode by mutableStateOf(
+        if (prefs.getString(KEY_ERASE_MODE, null) == EraseMode.WholeLines.name) EraseMode.WholeLines else EraseMode.RubOut,
+    )
 
     /** Eraser diameter in dp on screen. */
-    var eraserSizeDp by mutableFloatStateOf(30f)
+    var eraserSizeDp by mutableFloatStateOf(prefs.getFloat(KEY_ERASER_SIZE, 30f))
 
     /** The drawing as it was when the current gesture began, so the gesture undoes as one step. */
     private var beforeGesture: Drawing? = null
@@ -205,6 +213,43 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
     fun pickColor(color: Int) {
         penColor = color
         tool = Tool.Pen
+    }
+
+    /** Colours made with "More colours…", newest first (up to 6), shown under the palette. */
+    val recentColors = mutableStateListOf<Int>().apply {
+        prefs.getString(KEY_RECENT_COLORS, null)
+            ?.split(',')
+            ?.mapNotNull { it.toIntOrNull() }
+            ?.let { addAll(it.take(6)) }
+    }
+
+    init {
+        rememberToolSettings()
+    }
+
+    /** Saves the tool settings whenever any of them changes, so they're the same next time. */
+    private fun rememberToolSettings() {
+        viewModelScope.launch {
+            snapshotFlow {
+                listOf(penColor, penSizeDp, eraserSizeDp, eraseMode, recentColors.joinToString(","))
+            }.collect {
+                prefs.edit()
+                    .putInt(KEY_PEN_COLOR, penColor)
+                    .putFloat(KEY_PEN_SIZE, penSizeDp)
+                    .putFloat(KEY_ERASER_SIZE, eraserSizeDp)
+                    .putString(KEY_ERASE_MODE, eraseMode.name)
+                    .putString(KEY_RECENT_COLORS, recentColors.joinToString(","))
+                    .apply()
+            }
+        }
+    }
+
+    fun pickCustomColor(color: Int) {
+        pickColor(color)
+        if (color in Palette.colors) return
+        recentColors.remove(color)
+        recentColors.add(0, color)
+        while (recentColors.size > 6) recentColors.removeAt(recentColors.lastIndex)
     }
 
     fun eraseStart() = beginGesture()
@@ -352,6 +397,11 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
     private companion object {
         const val TAG = "DrawingViewModel"
         const val AUTOSAVE_DELAY_MS = 1000L
+        const val KEY_PEN_COLOR = "penColor"
+        const val KEY_PEN_SIZE = "penSize"
+        const val KEY_ERASER_SIZE = "eraserSize"
+        const val KEY_ERASE_MODE = "eraseMode"
+        const val KEY_RECENT_COLORS = "recentColors"
     }
 }
 

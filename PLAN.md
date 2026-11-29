@@ -74,11 +74,20 @@ Each phase ends with something you can try on the tablet.
 5. ✅ **Export.** SVG and PNG export through the system save screen / share sheet.
 6. ✅ **Trace.** Import a photo or image onto its own layer, then move, scale and fade it.
    Lock it so you can't draw on or move it by accident.
-7. **Polish.**
-   - Low-latency pen rendering.
-   - S Pen side button held = temporary eraser.
-   - Speed with big drawings: only draw what's on screen, and cache finished layers.
-   - Fix whatever feels awkward from your own testing.
+7. ✅ **Polish (first pass).**
+   - Motion prediction: the live line is drawn slightly ahead of the pen tip.
+   - S Pen side button held = temporary eraser (done in phase 2).
+   - Big drawings (over 20,000 pen points) are drawn from cached pictures; adding/erasing only
+     redraws the area that changed. On a 2,000-line test: drawing and panning went from
+     ~125 ms to ~8 ms per frame; erasing from ~125 ms to ~42 ms.
+   - "More colours…" colour maker; your colours and tool settings are remembered.
+   - Still to do from your own testing: anything that feels awkward with the real pen.
+
+### Ideas for later
+
+- Front-buffered rendering (Android's lowest-latency drawing mode) if the pen still lags.
+- Redraw big drawings in the background after panning (there's a ~0.2 s pause on huge ones).
+- Faster erasing on very dense drawings.
 
 ## Testing
 

@@ -334,7 +334,12 @@ private fun Toolbar(
                 EraseModeButton(mode = vm.eraseMode, onPick = { vm.eraseMode = it })
             }
             Separator()
-            ColorButton(color = vm.penColor, onPick = vm::pickColor)
+            ColorButton(
+                color = vm.penColor,
+                recentColors = vm.recentColors,
+                onPick = vm::pickColor,
+                onCustomColor = vm::pickCustomColor,
+            )
             if (vm.tool == Tool.Eraser) {
                 SizeButton(
                     title = "Eraser size",
@@ -381,8 +386,19 @@ private fun Separator() {
 }
 
 @Composable
-private fun ColorButton(color: Int, onPick: (Int) -> Unit) {
+private fun ColorButton(color: Int, recentColors: List<Int>, onPick: (Int) -> Unit, onCustomColor: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
+    var customOpen by remember { mutableStateOf(false) }
+    if (customOpen) {
+        CustomColorDialog(
+            initialColor = color,
+            onDismiss = { customOpen = false },
+            onPick = {
+                onCustomColor(it)
+                customOpen = false
+            },
+        )
+    }
     Box {
         IconButton(onClick = { open = true }) {
             Box(
@@ -409,6 +425,25 @@ private fun ColorButton(color: Int, onPick: (Int) -> Unit) {
                             }
                         }
                     }
+                }
+                if (recentColors.isNotEmpty()) {
+                    Text("Your colours", style = MaterialTheme.typography.titleSmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        recentColors.forEach { swatch ->
+                            Swatch(color = swatch, selected = swatch == color) {
+                                onPick(swatch)
+                                open = false
+                            }
+                        }
+                    }
+                }
+                TextButton(onClick = {
+                    open = false
+                    customOpen = true
+                }) {
+                    Icon(painterResource(R.drawable.ic_add), contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("More colours…")
                 }
             }
         }

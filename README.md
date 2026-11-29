@@ -1,1 +1,70 @@
 # DrawingApp
+
+A simple drawing app for Android tablets with a stylus (built and tested on a
+Samsung Galaxy Tab S9 FE with the S Pen). Draw on an endless canvas, use layers,
+trace over pictures, and save your work as SVG or PNG.
+
+## Using the app
+
+**My drawings (home screen)**
+- Tap **New drawing** to start. Drawings save automatically, so there's no Save button.
+- Tap a drawing to open it. Use the **⋮** button (or a long press) to rename, duplicate or delete.
+
+**Drawing**
+- The **S Pen draws**. **Fingers move the canvas**: drag with one finger, pinch with two to zoom.
+  A resting palm is ignored while the pen is near the screen.
+- Toolbar, left to right:
+  - **←** back to My drawings
+  - **Pen** and **Eraser**. With the eraser selected, tap **Rub out ▾** to switch between
+    rubbing out just what you touch and removing whole lines.
+  - **Colour**: 12 colours, plus **More colours…** to make your own (it's remembered under
+    "Your colours").
+  - **Size**: brush or eraser size, with a preview.
+  - **Undo** / **Redo**.
+  - **Zoom %**: tap for "Show whole drawing" or "Zoom to 100%".
+- Hold the **S Pen side button** while drawing to erase.
+- Line thickness is fixed on the drawing, so lines stay the same thickness however far you zoom.
+
+**Layers** (top right): add, hide (eye), fade (opacity), rename, move up/down and delete layers.
+The button shows which layer you're drawing on.
+
+**Add picture** (top right): pick a photo to trace over. It goes on its own layer at the
+bottom, faded to 50%. Drag it into place, pinch to resize, then tap **Done**. Use
+"Move or resize picture" in its layer menu to adjust it later. You can't draw on a picture layer by
+accident.
+
+**Export** (top right): choose **Picture (PNG)** or **Vector (SVG)**, size and background, then
+**Share…** to another app or **Save to tablet…**. Exports contain what you see: hidden layers
+and tracing pictures are left out (pictures can be included if you want).
+
+## Files
+
+Drawings are stored as standard SVG files with Inkscape-style layers, so an exported SVG opens
+with its layers in Inkscape and displays correctly in any web browser.
+
+## Building and installing (Windows)
+
+Needs the Android SDK and a Java 17 or 21 JDK (Eclipse Temurin). With the tablet connected by
+USB and USB debugging allowed:
+
+```powershell
+.\scripts\run-on-tablet.ps1
+```
+
+This builds the app, installs it and opens it on the tablet. Unit tests:
+
+```powershell
+.\gradlew.bat testDebugUnitTest
+```
+
+## How the code is organised
+
+| Folder (`app/src/main/java/app/drawingapp/`) | What's in it |
+|---|---|
+| `model/` | The drawing itself: lines, layers, pictures, eraser, undo history (plain Kotlin, unit-tested) |
+| `canvas/` | The drawing surface: pen and finger input, rendering, zoom/pan, motion prediction, caching for big drawings |
+| `storage/` | SVG reading/writing and the saved-drawings folder |
+| `export/` | PNG/SVG export and sharing |
+| `ui/` | Screens and dialogs (Jetpack Compose) |
+
+See [PLAN.md](PLAN.md) for the original plan and the decisions made along the way.

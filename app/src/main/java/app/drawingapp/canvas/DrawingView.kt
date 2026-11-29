@@ -16,6 +16,7 @@ import app.drawingapp.model.Bounds
 import app.drawingapp.model.Drawing
 import app.drawingapp.model.Stroke
 import app.drawingapp.model.Tool
+import androidx.input.motionprediction.MotionEventPredictor
 import kotlin.math.hypot
 
 /**
@@ -194,6 +195,66 @@ class DrawingView(context: Context) : View(context) {
         canvas.drawColor(Color.WHITE)
         drawGrid(canvas)
 
+        if (isHeavy()) {
+            drawFromCache(canvas)
+        } else {
+            layerCache.clear()
+            drawDirectly(canvas)
+        }
+
+        drawAdjustOutline(canvas)
+
+        if (cursorVisible) {
+            val r = eraserSizePx / 2f
+            canvas.drawCircle(cursorX, cursorY, r, cursorOuterPaint)
+            canvas.drawCircle(cursorX, cursorY, r - cursorOuterPaint.strokeWidth, cursorInnerPaint)
+        }
+    }
+
+    // ---- Big drawings: draw from ready-made pictures instead of every line, every frame ----
+
+    private val layerCache = LayerCache()
+    private var heavyCheckedFor: Drawing? = null
+    private var heavy = false
+
+    /** Big drawings (lots of pen points) are drawn from [layerCache]; small ones directly, which is simpler. */
+    private fun isHeavy(): Boolean {
+        if (heavyCheckedFor !== drawing) {
+            heavyCheckedFor = drawing
+            heavy = drawing.layers.sumOf { layer -> layer.strokes.sumOf { it.pointCount } } > HEAVY_POINTS
+        }
+        return heavy
+    }
+
+    private fun drawFromCache(canvas: Canvas) {
+        val cachedAt = layerCache.viewport
+        if (fingerIds.isNotEmpty() && cachedAt != null && cachedAt != viewport) {
+            // Mid pan/zoom: move the existing pictures; redraw sharply when the fingers lift.
+            layerCache.drawMoved(canvas, viewport)
+            return
+        }
+        layerCache.update(drawing, viewport, width, height)
+        layerCache.drawBelow(canvas)
+
+        val drawingLive = strokePointerId != NO_POINTER && !erasing
+        if (drawingLive || pendingStroke != null) {
+            canvas.save()
+            canvas.translate(viewport.offsetX, viewport.offsetY)
+            canvas.scale(viewport.scale, viewport.scale)
+            val opacity = drawing.activeLayer.opacity
+            if (opacity < 1f) canvas.saveLayerAlpha(null, (opacity * 255).toInt())
+            pendingStroke?.let { StrokeRenderer.Main.drawStroke(canvas, it) }
+            if (drawingLive) {
+                val size = livePointsWithPrediction()
+                StrokeRenderer.Main.drawLive(canvas, points, size, currentColor, currentWidth, currentPath)
+            }
+            if (opacity < 1f) canvas.restore()
+            canvas.restore()
+        }
+        layerCache.drawAbove(canvas)
+    }
+
+    private fun drawDirectly(canvas: Canvas) {
         val vp = viewport
         val visible = Bounds(vp.toWorldX(0f), vp.toWorldY(0f), vp.toWorldX(width.toFloat()), vp.toWorldY(height.toFloat()))
 
@@ -221,20 +282,13 @@ class DrawingView(context: Context) : View(context) {
             if (isActive) {
                 pendingStroke?.let { StrokeRenderer.Main.drawStroke(canvas, it) }
                 if (drawingLive) {
-                    StrokeRenderer.Main.drawLive(canvas, points, pointsSize, currentColor, currentWidth, currentPath)
+                    val size = livePointsWithPrediction()
+                    StrokeRenderer.Main.drawLive(canvas, points, size, currentColor, currentWidth, currentPath)
                 }
             }
             if (translucent) canvas.restore()
         }
         canvas.restore()
-
-        drawAdjustOutline(canvas)
-
-        if (cursorVisible) {
-            val r = eraserSizePx / 2f
-            canvas.drawCircle(cursorX, cursorY, r, cursorOuterPaint)
-            canvas.drawCircle(cursorX, cursorY, r - cursorOuterPaint.strokeWidth, cursorInnerPaint)
-        }
     }
 
     /** A light dot grid so you can see the canvas move. Spacing doubles/halves to stay comfortable. */
@@ -270,6 +324,8 @@ class DrawingView(context: Context) : View(context) {
             handlePictureAdjust(event)
             return true
         }
+        // The predictor learns from the pen's movement; finger events would only confuse it.
+        if (isPen(event.getToolType(event.actionIndex))) predictor?.record(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val index = event.actionIndex
@@ -390,6 +446,7 @@ class DrawingView(context: Context) : View(context) {
         // Deliver pen movement as soon as it happens rather than once per screen refresh.
         requestUnbufferedDispatch(event)
         pointsSize = 0
+        hasPrediction = false
         pendingStroke = null
         currentColor = penColor
         currentWidth = penWidth
@@ -404,7 +461,43 @@ class DrawingView(context: Context) : View(context) {
             addScreenPoint(event.getHistoricalX(index, h), event.getHistoricalY(index, h))
         }
         addScreenPoint(event.getX(index), event.getY(index))
+        updatePrediction()
         invalidate()
+    }
+
+    // ---- Motion prediction: draw slightly ahead of the pen so the line keeps up with the tip ----
+
+    private val predictor: MotionEventPredictor? =
+        try {
+            MotionEventPredictor.newInstance(this)
+        } catch (_: Exception) {
+            null // Prediction is a nice-to-have; drawing works without it.
+        }
+    private var hasPrediction = false
+    private var predictedX = 0f
+    private var predictedY = 0f
+
+    /** Asks where the pen will be by the time this frame reaches the screen. Display only: never saved. */
+    private fun updatePrediction() {
+        hasPrediction = false
+        val predicted = predictor?.predict() ?: return
+        try {
+            val i = predicted.findPointerIndex(strokePointerId).takeIf { it >= 0 } ?: 0
+            predictedX = viewport.toWorldX(predicted.getX(i))
+            predictedY = viewport.toWorldY(predicted.getY(i))
+            hasPrediction = true
+        } finally {
+            predicted.recycle()
+        }
+    }
+
+    /** The live line's points, plus the predicted point at the end (if any). Returns how many floats to draw. */
+    private fun livePointsWithPrediction(): Int {
+        if (!hasPrediction) return pointsSize
+        if (pointsSize + 2 > points.size) points = points.copyOf(points.size * 2)
+        points[pointsSize] = predictedX
+        points[pointsSize + 1] = predictedY
+        return pointsSize + 2
     }
 
     private fun addScreenPoint(sx: Float, sy: Float, force: Boolean = false) {
@@ -428,6 +521,7 @@ class DrawingView(context: Context) : View(context) {
         }
         strokePointerId = NO_POINTER
         pointsSize = 0
+        hasPrediction = false
         penLastNearTime = SystemClock.uptimeMillis()
         invalidate()
     }
@@ -436,6 +530,7 @@ class DrawingView(context: Context) : View(context) {
         if (strokePointerId == NO_POINTER) return
         strokePointerId = NO_POINTER
         pointsSize = 0
+        hasPrediction = false
         invalidate()
     }
 
@@ -582,6 +677,7 @@ class DrawingView(context: Context) : View(context) {
     // ---- Fingers ----
 
     private fun stopFingerGesture() {
+        if (fingerIds.isNotEmpty()) invalidate() // a big drawing redraws sharply once the fingers lift
         fingerIds.clear()
         lastSpan = 0f
     }
@@ -647,6 +743,9 @@ class DrawingView(context: Context) : View(context) {
         Bounds(viewport.toWorldX(0f), viewport.toWorldY(0f), viewport.toWorldX(width.toFloat()), viewport.toWorldY(height.toFloat()))
 
     private companion object {
+        /** Above this many pen points, the drawing is drawn from cached pictures (see [LayerCache]). */
+        const val HEAVY_POINTS = 20_000
+
         /** Pictures can't be pinched smaller than this on screen, so they can't vanish. */
         const val MIN_PICTURE_SCREEN_PX = 48f
         const val NO_POINTER = -1
