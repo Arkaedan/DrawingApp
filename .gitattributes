@@ -1,0 +1,4 @@
+# Keep script line endings correct for each platform
+*.bat   text eol=crlf
+gradlew text eol=lf
+*.jar   binary
