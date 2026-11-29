@@ -68,14 +68,16 @@ fun ExportDialog(drawing: Drawing, drawingName: String, onDismiss: () -> Unit) {
     var format by rememberSaveable { mutableStateOf(ExportFormat.Png) }
     var scale by rememberSaveable { mutableStateOf(2f) }
     var whiteBackground by rememberSaveable { mutableStateOf(true) }
+    var includePictures by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
 
-    val options = ExportOptions(format, scale, whiteBackground)
-    val isEmpty = drawing.contentBounds() == null
-    val hasHiddenLayers = drawing.layers.any { !it.visible && it.strokes.isNotEmpty() }
+    val options = ExportOptions(format, scale, whiteBackground, includePictures)
+    val hasVisiblePictures = drawing.layers.any { it.visible && it.isPicture }
+    val isEmpty = drawing.contentBounds(includePictures = includePictures) == null
+    val hasHiddenLayers = drawing.layers.any { !it.visible && (it.strokes.isNotEmpty() || it.isPicture) }
     val fileName = ExportMath.fileName(drawingName, format.extension)
-    val pngSize = remember(drawing, scale) {
-        ExportMath.pngSize(SvgFormat.pageBounds(drawing, includeHidden = false), scale)
+    val pngSize = remember(drawing, scale, includePictures) {
+        ExportMath.pngSize(SvgFormat.pageBounds(drawing, includeHidden = false, includePictures = includePictures), scale)
     }
 
     /** Builds the file, then does something with it; shows a message if anything goes wrong. */
@@ -110,7 +112,7 @@ fun ExportDialog(drawing: Drawing, drawingName: String, onDismiss: () -> Unit) {
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text("Export \"$drawingName\"") },
         text = {
-            if (isEmpty) {
+            if (isEmpty && !hasVisiblePictures) {
                 Text("There's nothing to export yet. Draw something first!")
                 return@AlertDialog
             }
@@ -151,6 +153,22 @@ fun ExportDialog(drawing: Drawing, drawingName: String, onDismiss: () -> Unit) {
                     selected = whiteBackground,
                     onSelect = { whiteBackground = it },
                 )
+
+                if (hasVisiblePictures) {
+                    Label("Pictures")
+                    Choice(
+                        options = listOf("Leave out" to false, "Include" to true),
+                        selected = includePictures,
+                        onSelect = { includePictures = it },
+                    )
+                    Hint(
+                        if (isEmpty) {
+                            "Only a picture is on the canvas. Include it, or draw something first."
+                        } else {
+                            "Pictures you traced over are usually left out, so you get just your drawing."
+                        },
+                    )
+                }
 
                 if (hasHiddenLayers) Hint("Hidden layers are left out.")
             }

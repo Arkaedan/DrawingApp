@@ -10,7 +10,9 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.drawingapp.canvas.Viewport
+import app.drawingapp.model.Bounds
 import app.drawingapp.model.Drawing
+import app.drawingapp.model.LayerImage
 import app.drawingapp.model.EraseMode
 import app.drawingapp.model.Eraser
 import app.drawingapp.model.History
@@ -110,6 +112,7 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
             saveNow()?.join()
             currentId = null
             layersPanelOpen = false
+            adjustingPictureId = null
             onClosed()
         }
     }
@@ -240,12 +243,66 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
 
     fun commitLayerOpacity() = endGesture()
 
-    /** Shown briefly when the pen touches a hidden layer. Counts up so the same message can re-trigger. */
+    /**
+     * Shown briefly when the pen touches a layer it can't draw on (hidden, or a picture).
+     * Counts up so the same message can re-trigger.
+     */
     var hiddenLayerNotice by mutableIntStateOf(0)
         private set
 
     fun onDrawBlocked() {
         hiddenLayerNotice++
+    }
+
+    // ------------------------------------------------------------------ Pictures
+
+    /** True while a picked picture is being read. */
+    var importingPicture by mutableStateOf(false)
+
+    /** The picture layer being moved/resized, or null when not adjusting a picture. */
+    var adjustingPictureId by mutableStateOf<Long?>(null)
+        private set
+
+    /**
+     * Adds a picture centred in [visible] (what's on screen), sized to fit comfortably,
+     * then starts adjusting it so it can be moved into place.
+     */
+    fun addPicture(bytes: ByteArray, mimeType: String, pixelWidth: Int, pixelHeight: Int, visible: Bounds) {
+        val scale = minOf(
+            visible.width * 0.8f / pixelWidth.coerceAtLeast(1),
+            visible.height * 0.8f / pixelHeight.coerceAtLeast(1),
+        )
+        val w = pixelWidth * scale
+        val h = pixelHeight * scale
+        val image = LayerImage(bytes, mimeType, visible.centerX - w / 2f, visible.centerY - h / 2f, w, h)
+        val (newDrawing, layerId) = drawing.addPicture(image)
+        change(newDrawing)
+        layersPanelOpen = false
+        adjustingPictureId = layerId
+    }
+
+    fun startAdjustingPicture(layerId: Long) {
+        if (drawing.layer(layerId)?.isPicture != true) return
+        layersPanelOpen = false
+        adjustingPictureId = layerId
+    }
+
+    fun finishAdjustingPicture() {
+        adjustingPictureId = null
+    }
+
+    fun pictureAdjustStart() = beginGesture()
+
+    fun pictureAdjust(layerId: Long, x: Float, y: Float, width: Float, height: Float) {
+        drawing = drawing.movePicture(layerId, x, y, width, height)
+    }
+
+    fun pictureAdjustEnd() = endGesture()
+
+    /** Stop adjusting if the picture went away (e.g. its layer was deleted or undone). */
+    private fun checkAdjustingPicture() {
+        val id = adjustingPictureId ?: return
+        if (drawing.layer(id)?.isPicture != true) adjustingPictureId = null
     }
 
     // ------------------------------------------------------------------ Undo
@@ -289,6 +346,7 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
     private fun refreshHistoryState() {
         canUndo = history.canUndo
         canRedo = history.canRedo
+        checkAdjustingPicture()
     }
 
     private companion object {

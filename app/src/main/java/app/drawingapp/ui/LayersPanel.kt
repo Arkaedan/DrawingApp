@@ -116,6 +116,7 @@ fun LayersPanel(vm: DrawingViewModel, modifier: Modifier = Modifier) {
                         onMoveUp = { vm.moveLayerUp(layer.id) },
                         onMoveDown = { vm.moveLayerDown(layer.id) },
                         onDelete = { vm.deleteLayer(layer.id) },
+                        onAdjustPicture = { vm.startAdjustingPicture(layer.id) },
                     )
                 }
             }
@@ -151,6 +152,7 @@ private fun LayerRow(
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onDelete: () -> Unit,
+    onAdjustPicture: () -> Unit,
 ) {
     val background = if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent
     Column(
@@ -182,6 +184,7 @@ private fun LayerRow(
                 )
                 val status = when {
                     !layer.visible -> "Hidden"
+                    layer.isPicture -> "Picture (for tracing)"
                     active -> "Drawing on this layer"
                     else -> null
                 }
@@ -200,6 +203,7 @@ private fun LayerRow(
                 )
             }
             LayerMenu(
+                isPicture = layer.isPicture,
                 canMoveUp = canMoveUp,
                 canMoveDown = canMoveDown,
                 canDelete = canDelete,
@@ -207,6 +211,7 @@ private fun LayerRow(
                 onMoveUp = onMoveUp,
                 onMoveDown = onMoveDown,
                 onDelete = onDelete,
+                onAdjustPicture = onAdjustPicture,
             )
         }
         if (active) {
@@ -234,6 +239,7 @@ private fun LayerRow(
 
 @Composable
 private fun LayerMenu(
+    isPicture: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     canDelete: Boolean,
@@ -241,6 +247,7 @@ private fun LayerMenu(
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onDelete: () -> Unit,
+    onAdjustPicture: () -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
     Box {
@@ -248,6 +255,9 @@ private fun LayerMenu(
             Icon(painterResource(R.drawable.ic_more_vert), contentDescription = "Layer options")
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            if (isPicture) {
+                DropdownMenuItem(text = { Text("Move or resize picture") }, onClick = { open = false; onAdjustPicture() })
+            }
             DropdownMenuItem(text = { Text("Rename…") }, onClick = { open = false; onRename() })
             DropdownMenuItem(text = { Text("Move up") }, enabled = canMoveUp, onClick = { open = false; onMoveUp() })
             DropdownMenuItem(text = { Text("Move down") }, enabled = canMoveDown, onClick = { open = false; onMoveDown() })
@@ -260,11 +270,11 @@ private fun LayerMenu(
     }
 }
 
-/** A small preview of one layer's strokes on white. */
+/** A small preview of one layer's strokes (or picture) on white. */
 @Composable
 private fun LayerThumbnail(layer: Layer, bounds: Bounds?, modifier: Modifier = Modifier) {
     Canvas(modifier.background(Color.White)) {
-        if (bounds == null || layer.strokes.isEmpty()) return@Canvas
+        if (bounds == null || (layer.strokes.isEmpty() && layer.image == null)) return@Canvas
         val scale = min(size.width / bounds.width.coerceAtLeast(1f), size.height / bounds.height.coerceAtLeast(1f)) * 0.9f
         drawIntoCanvas { canvas ->
             val native = canvas.nativeCanvas
@@ -272,6 +282,7 @@ private fun LayerThumbnail(layer: Layer, bounds: Bounds?, modifier: Modifier = M
             native.translate(size.width / 2f, size.height / 2f)
             native.scale(scale, scale)
             native.translate(-bounds.centerX, -bounds.centerY)
+            layer.image?.let { StrokeRenderer.Main.drawPicture(native, it, opacity = 1f) }
             // Keep lines at least ~1 pixel wide so they don't vanish at thumbnail size.
             StrokeRenderer.Main.drawStrokes(native, layer.strokes, minWidth = 1.2f / scale)
             native.restore()

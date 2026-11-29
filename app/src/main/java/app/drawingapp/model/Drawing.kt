@@ -60,13 +60,38 @@ class Stroke(
     }
 }
 
+/**
+ * A picture placed on the canvas (e.g. a photo to trace over).
+ * [bytes] is the encoded image (PNG or JPEG); the rest says where it sits in world coordinates.
+ * Moving it makes a new [LayerImage] that shares the same bytes.
+ */
+class LayerImage(
+    val bytes: ByteArray,
+    val mimeType: String,
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val height: Float,
+) {
+    val bounds: Bounds get() = Bounds(x, y, x + width, y + height)
+
+    fun movedTo(x: Float, y: Float, width: Float, height: Float) = LayerImage(bytes, mimeType, x, y, width, height)
+}
+
+/**
+ * A layer holds either lines ([strokes]) or one [image]. Picture layers can't be drawn on,
+ * which keeps a tracing picture from being changed by accident.
+ */
 data class Layer(
     val name: String,
     val strokes: List<Stroke> = emptyList(),
     val visible: Boolean = true,
     val opacity: Float = 1f,
     val id: Long = Ids.next(),
-)
+    val image: LayerImage? = null,
+) {
+    val isPicture: Boolean get() = image != null
+}
 
 /** The whole document: an ordered list of layers (first = bottom). */
 data class Drawing(
@@ -82,15 +107,45 @@ data class Drawing(
     fun addStroke(stroke: Stroke, layerId: Long = activeLayerId): Drawing =
         copy(layers = layers.map { if (it.id == layerId) it.copy(strokes = it.strokes + stroke) else it })
 
-    /** Bounds of everything drawn on visible layers (or all layers), or null if nothing is drawn. */
-    fun contentBounds(includeHidden: Boolean = false): Bounds? =
+    /**
+     * Bounds of everything on visible layers (or all layers), or null if there's nothing.
+     * Pictures count too, unless [includePictures] is false.
+     */
+    fun contentBounds(includeHidden: Boolean = false, includePictures: Boolean = true): Bounds? =
         layers.asSequence()
             .filter { includeHidden || it.visible }
-            .flatMap { it.strokes.asSequence() }
-            .map { it.bounds }
+            .flatMap { layer ->
+                val image = layer.image
+                if (image != null) {
+                    if (includePictures) sequenceOf(image.bounds) else emptySequence()
+                } else {
+                    layer.strokes.asSequence().map { it.bounds }
+                }
+            }
             .reduceOrNull { a, b -> a.union(b) }
 
+    val hasPictures: Boolean get() = layers.any { it.isPicture }
+
     fun layer(id: Long): Layer? = layers.firstOrNull { it.id == id }
+
+    // ---- Pictures ----
+
+    /**
+     * Adds a picture on its own layer at the bottom of the stack, behind everything, so you can
+     * trace over it straight away without it covering any of your lines. The active layer stays
+     * the same. (It can be moved up in the Layers panel if wanted.)
+     */
+    fun addPicture(image: LayerImage, opacity: Float = 0.5f): Pair<Drawing, Long> {
+        val number = layers.count { it.isPicture } + 1
+        val layer = Layer(name = "Picture $number", image = image, opacity = opacity)
+        return copy(layers = listOf(layer) + layers) to layer.id
+    }
+
+    fun movePicture(layerId: Long, x: Float, y: Float, width: Float, height: Float): Drawing =
+        updateLayer(layerId) { layer ->
+            val image = layer.image ?: return@updateLayer layer
+            layer.copy(image = image.movedTo(x, y, width, height))
+        }
 
     // ---- Layer operations. Each returns the same instance when nothing changes. ----
 
@@ -153,7 +208,7 @@ data class Drawing(
     private fun nextLayerNumber(): Int {
         val pattern = Regex("""^Layer (\d+)$""")
         val highest = layers.mapNotNull { pattern.find(it.name)?.groupValues?.get(1)?.toIntOrNull() }.maxOrNull() ?: 0
-        return maxOf(highest, layers.size) + 1
+        return maxOf(highest, layers.count { !it.isPicture }) + 1
     }
 
     companion object {

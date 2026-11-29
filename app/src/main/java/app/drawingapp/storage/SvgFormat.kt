@@ -3,6 +3,8 @@ package app.drawingapp.storage
 import app.drawingapp.model.Bounds
 import app.drawingapp.model.Drawing
 import app.drawingapp.model.Layer
+import app.drawingapp.model.LayerImage
+import java.util.Base64
 import app.drawingapp.model.Stroke
 import org.w3c.dom.Element
 import java.io.InputStream
@@ -22,6 +24,7 @@ object SvgFormat {
     const val NS_SVG = "http://www.w3.org/2000/svg"
     const val NS_INKSCAPE = "http://www.inkscape.org/namespaces/inkscape"
     const val NS_APP = "urn:drawingapp:v1"
+    const val NS_XLINK = "http://www.w3.org/1999/xlink"
 
     private const val MARGIN = 16f
 
@@ -31,13 +34,15 @@ object SvgFormat {
      * The area a saved or exported file covers: everything drawn plus a small margin.
      * PNG export uses the same area, so SVG and PNG exports line up exactly.
      */
-    fun pageBounds(drawing: Drawing, includeHidden: Boolean): Bounds =
-        drawing.contentBounds(includeHidden = includeHidden)?.inflate(MARGIN) ?: Bounds(0f, 0f, 100f, 100f)
+    fun pageBounds(drawing: Drawing, includeHidden: Boolean, includePictures: Boolean = true): Bounds =
+        drawing.contentBounds(includeHidden = includeHidden, includePictures = includePictures)?.inflate(MARGIN)
+            ?: Bounds(0f, 0f, 100f, 100f)
 
     /**
      * @param includeHidden write hidden layers too (hidden in the SVG with display:none).
      * @param includeAppData write the app's extra data (exact points, active layer).
      * @param background an ARGB colour to fill the page with, or null for transparent.
+     * @param includePictures write picture layers (embedded in the file).
      */
     fun write(
         drawing: Drawing,
@@ -45,13 +50,15 @@ object SvgFormat {
         includeHidden: Boolean = true,
         includeAppData: Boolean = true,
         background: Int? = null,
+        includePictures: Boolean = true,
     ): String {
-        val layers = drawing.layers.filter { includeHidden || it.visible }
-        val content = pageBounds(drawing, includeHidden)
+        val layers = drawing.layers.filter { (includeHidden || it.visible) && (includePictures || !it.isPicture) }
+        val content = pageBounds(drawing, includeHidden, includePictures)
 
         val sb = StringBuilder(4096)
         sb.append("""<?xml version="1.0" encoding="UTF-8"?>""").append('\n')
         sb.append("<svg xmlns=\"").append(NS_SVG).append('"')
+        sb.append(" xmlns:xlink=\"").append(NS_XLINK).append('"')
         sb.append(" xmlns:inkscape=\"").append(NS_INKSCAPE).append('"')
         if (includeAppData) sb.append(" xmlns:da=\"").append(NS_APP).append("\" da:version=\"1\"")
         sb.append(" width=\"").num(content.width).append('"')
@@ -72,11 +79,21 @@ object SvgFormat {
             if (!layer.visible) sb.append(" style=\"display:none\"")
             if (includeAppData && layer.id == drawing.activeLayerId) sb.append(" da:active=\"true\"")
             sb.append(">\n")
+            layer.image?.let { writeImage(sb, it) }
             for (stroke in layer.strokes) writeStroke(sb, stroke, includeAppData)
             sb.append("  </g>\n")
         }
         sb.append("</svg>\n")
         return sb.toString()
+    }
+
+    /** A picture, embedded in the file as a data URI so the SVG is self-contained. */
+    private fun writeImage(sb: StringBuilder, image: LayerImage) {
+        sb.append("    <image x=\"").num(image.x).append("\" y=\"").num(image.y)
+            .append("\" width=\"").num(image.width).append("\" height=\"").num(image.height)
+            .append("\" preserveAspectRatio=\"none\" xlink:href=\"data:").append(image.mimeType).append(";base64,")
+            .append(Base64.getEncoder().encodeToString(image.bytes))
+            .append("\"/>\n")
     }
 
     private fun writeStroke(sb: StringBuilder, stroke: Stroke, includeAppData: Boolean) {
@@ -144,7 +161,8 @@ object SvgFormat {
                         .filter { it.localName == "path" }
                         .mapNotNull { readStroke(it) }
                         .toList()
-                    val layer = Layer(name = name, strokes = strokes, visible = visible, opacity = opacity)
+                    val image = el.childElements().firstOrNull { it.localName == "image" }?.let { readImage(it) }
+                    val layer = Layer(name = name, strokes = strokes, visible = visible, opacity = opacity, image = image)
                     if (el.getAttributeNS(NS_APP, "active") == "true") activeId = layer.id
                     layers += layer
                 }
@@ -152,6 +170,20 @@ object SvgFormat {
         }
         if (layers.isEmpty()) layers += Layer(name = "Layer 1")
         return Loaded(title, Drawing(layers, activeId ?: layers.last().id))
+    }
+
+    private fun readImage(el: Element): LayerImage? {
+        val href = el.getAttributeNS(NS_XLINK, "href").ifEmpty { el.getAttribute("href") }
+        val match = Regex("""^data:([\w/+.-]+);base64,(.*)$""", RegexOption.DOT_MATCHES_ALL).find(href.trim()) ?: return null
+        val bytes = try {
+            Base64.getMimeDecoder().decode(match.groupValues[2])
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        fun num(name: String) = el.getAttribute(name).toFloatOrNull()
+        val width = num("width") ?: return null
+        val height = num("height") ?: return null
+        return LayerImage(bytes, match.groupValues[1], num("x") ?: 0f, num("y") ?: 0f, width, height)
     }
 
     private fun readStroke(el: Element): Stroke? {

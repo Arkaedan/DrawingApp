@@ -3,8 +3,10 @@ package app.drawingapp.canvas
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import app.drawingapp.model.Bounds
 import app.drawingapp.model.Drawing
+import app.drawingapp.model.LayerImage
 import app.drawingapp.model.Stroke
 import java.util.WeakHashMap
 
@@ -53,14 +55,31 @@ class StrokeRenderer {
     }
 
     /** Draws all visible layers in order, each with its opacity. */
-    fun drawLayers(canvas: Canvas, drawing: Drawing, minWidth: Float = 0f) {
+    fun drawLayers(canvas: Canvas, drawing: Drawing, minWidth: Float = 0f, includePictures: Boolean = true) {
         for (layer in drawing.layers) {
-            if (!layer.visible || layer.strokes.isEmpty()) continue
+            if (!layer.visible) continue
+            val image = layer.image
+            if (image != null) {
+                if (includePictures) drawPicture(canvas, image, layer.opacity)
+                continue
+            }
+            if (layer.strokes.isEmpty()) continue
             val translucent = layer.opacity < 1f
             if (translucent) canvas.saveLayerAlpha(null, (layer.opacity * 255).toInt())
             drawStrokes(canvas, layer.strokes, minWidth = minWidth)
             if (translucent) canvas.restore()
         }
+    }
+
+    private val picturePaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+    private val pictureRect = RectF()
+
+    /** Draws a picture where it's placed, at [opacity]. */
+    fun drawPicture(canvas: Canvas, image: LayerImage, opacity: Float) {
+        val bitmap = PictureCache.bitmap(image) ?: return
+        pictureRect.set(image.x, image.y, image.x + image.width, image.y + image.height)
+        picturePaint.alpha = (opacity * 255).toInt().coerceIn(0, 255)
+        canvas.drawBitmap(bitmap, null, pictureRect, picturePaint)
     }
 
     /** Draws an unfinished line straight from its points (not cached, since it changes every frame). */

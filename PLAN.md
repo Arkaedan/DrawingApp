@@ -72,7 +72,7 @@ Each phase ends with something you can try on the tablet.
 3. ✅ **Layers.** Add, delete, rename, reorder, hide/show, opacity, choose the active layer.
 4. ✅ **Save & open.** SVG file format, autosave, home-screen gallery with thumbnails.
 5. ✅ **Export.** SVG and PNG export through the system save screen / share sheet.
-6. **Trace.** Import a photo or image onto its own layer, then move, scale and fade it.
+6. ✅ **Trace.** Import a photo or image onto its own layer, then move, scale and fade it.
    Lock it so you can't draw on or move it by accident.
 7. **Polish.**
    - Low-latency pen rendering.

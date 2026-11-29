@@ -4,8 +4,10 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import android.os.Build
 import android.os.SystemClock
 import android.view.MotionEvent
@@ -65,8 +67,24 @@ class DrawingView(context: Context) : View(context) {
     var onErase: (x0: Float, y0: Float, x1: Float, y1: Float, radius: Float) -> Unit = { _, _, _, _, _ -> }
     var onEraseEnd: () -> Unit = {}
 
-    /** Called when the pen touches down but the active layer is hidden, so nothing can be drawn. */
+    /** Called when the pen touches down but the active layer is hidden or a picture, so nothing can be drawn. */
     var onDrawBlocked: () -> Unit = {}
+
+    /**
+     * When set, the canvas is in "adjust picture" mode for this picture layer: a finger or the pen
+     * moves the picture, and pinching resizes it, instead of drawing or panning.
+     */
+    var adjustingPictureId: Long? = null
+        set(value) {
+            field = value
+            adjustIds.clear()
+            invalidate()
+        }
+
+    /** Adjusting a picture: start, each change (new rectangle in world coordinates), end. */
+    var onPictureAdjustStart: () -> Unit = {}
+    var onPictureAdjust: (layerId: Long, x: Float, y: Float, width: Float, height: Float) -> Unit = { _, _, _, _, _ -> }
+    var onPictureAdjustEnd: () -> Unit = {}
 
     /** Called whenever the user pans or zooms. */
     var onViewportChanged: (Viewport) -> Unit = {}
@@ -186,6 +204,11 @@ class DrawingView(context: Context) : View(context) {
         val drawingLive = strokePointerId != NO_POINTER && !erasing
         for (layer in drawing.layers) {
             if (!layer.visible) continue
+            val image = layer.image
+            if (image != null) {
+                if (intersects(image.bounds, visible)) StrokeRenderer.Main.drawPicture(canvas, image, layer.opacity)
+                continue
+            }
             val isActive = layer.id == drawing.activeLayerId
             // The line being drawn belongs to the active layer, so draw it there:
             // under the layers above, and with this layer's opacity.
@@ -204,6 +227,8 @@ class DrawingView(context: Context) : View(context) {
             if (translucent) canvas.restore()
         }
         canvas.restore()
+
+        drawAdjustOutline(canvas)
 
         if (cursorVisible) {
             val r = eraserSizePx / 2f
@@ -241,14 +266,19 @@ class DrawingView(context: Context) : View(context) {
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (adjustingPictureId != null) {
+            handlePictureAdjust(event)
+            return true
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val index = event.actionIndex
                 if (isPen(event.getToolType(index))) {
                     if (strokePointerId == NO_POINTER) {
                         stopFingerGesture()
-                        if (!drawing.activeLayer.visible) {
-                            // Drawing on a hidden layer would be invisible and confusing.
+                        if (!drawing.activeLayer.visible || drawing.activeLayer.isPicture) {
+                            // Drawing on a hidden layer would be invisible and confusing, and
+                            // picture layers are kept safe from accidental marks.
                             onDrawBlocked()
                         } else if (shouldErase(event, index)) {
                             startErase(event, index)
@@ -453,6 +483,102 @@ class DrawingView(context: Context) : View(context) {
 
     private fun eraserRadiusWorld() = (eraserSizePx / 2f) / viewport.scale
 
+    // ---- Adjusting a picture ----
+
+    private val adjustIds = ArrayList<Int>(4)
+    private var adjustLastX = 0f
+    private var adjustLastY = 0f
+    private var adjustLastSpan = 0f
+    private val adjustRect = RectF()
+
+    private fun handlePictureAdjust(event: MotionEvent) {
+        val layerId = adjustingPictureId ?: return
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                if (adjustIds.isEmpty()) {
+                    val image = drawing.layer(layerId)?.image ?: return
+                    adjustRect.set(image.x, image.y, image.x + image.width, image.y + image.height)
+                    onPictureAdjustStart()
+                }
+                adjustIds += event.getPointerId(event.actionIndex)
+                resetAdjustBaseline(event, -1)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (adjustIds.isEmpty()) return
+                val m = measurePointers(event, adjustIds, -1) ?: return
+                val cx = m[0]
+                val cy = m[1]
+                val span = m[2]
+                // Move by how far the fingers moved, in canvas units.
+                val dx = (cx - adjustLastX) / viewport.scale
+                val dy = (cy - adjustLastY) / viewport.scale
+                adjustRect.offset(dx, dy)
+                // Two fingers: resize around the point between them, keeping the picture's shape.
+                if (span > 0f && adjustLastSpan > 0f) {
+                    val factor = (span / adjustLastSpan).coerceIn(0.5f, 2f)
+                    val fx = viewport.toWorldX(cx)
+                    val fy = viewport.toWorldY(cy)
+                    val newWidth = adjustRect.width() * factor
+                    if (newWidth * viewport.scale >= MIN_PICTURE_SCREEN_PX) {
+                        adjustRect.set(
+                            fx - (fx - adjustRect.left) * factor,
+                            fy - (fy - adjustRect.top) * factor,
+                            fx + (adjustRect.right - fx) * factor,
+                            fy + (adjustRect.bottom - fy) * factor,
+                        )
+                    }
+                }
+                adjustLastX = cx
+                adjustLastY = cy
+                adjustLastSpan = span
+                onPictureAdjust(layerId, adjustRect.left, adjustRect.top, adjustRect.width(), adjustRect.height())
+                invalidate()
+            }
+            MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {
+                val index = event.actionIndex
+                adjustIds.remove(event.getPointerId(index))
+                if (event.actionMasked == MotionEvent.ACTION_UP || adjustIds.isEmpty()) {
+                    adjustIds.clear()
+                    onPictureAdjustEnd()
+                } else {
+                    resetAdjustBaseline(event, index)
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                if (adjustIds.isNotEmpty()) onPictureAdjustEnd()
+                adjustIds.clear()
+            }
+        }
+    }
+
+    private fun resetAdjustBaseline(event: MotionEvent, excludingIndex: Int) {
+        val m = measurePointers(event, adjustIds, excludingIndex) ?: return
+        adjustLastX = m[0]
+        adjustLastY = m[1]
+        adjustLastSpan = m[2]
+    }
+
+    private val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2f * resources.displayMetrics.density
+        color = 0xFF6750A4.toInt()
+        pathEffect = DashPathEffect(floatArrayOf(12f, 8f), 0f)
+    }
+    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF6750A4.toInt() }
+
+    /** A dashed frame with corner dots around the picture being adjusted. */
+    private fun drawAdjustOutline(canvas: Canvas) {
+        val id = adjustingPictureId ?: return
+        val image = drawing.layer(id)?.image ?: return
+        val l = viewport.toScreenX(image.x)
+        val t = viewport.toScreenY(image.y)
+        val r = viewport.toScreenX(image.x + image.width)
+        val b = viewport.toScreenY(image.y + image.height)
+        canvas.drawRect(l, t, r, b, outlinePaint)
+        val radius = 6f * resources.displayMetrics.density
+        for ((x, y) in listOf(l to t, r to t, l to b, r to b)) canvas.drawCircle(x, y, radius, handlePaint)
+    }
+
     // ---- Fingers ----
 
     private fun stopFingerGesture() {
@@ -461,14 +587,14 @@ class DrawingView(context: Context) : View(context) {
     }
 
     private fun resetGestureBaseline(event: MotionEvent, excludingIndex: Int = -1) {
-        val m = measureFingers(event, excludingIndex) ?: return
+        val m = measurePointers(event, fingerIds, excludingIndex) ?: return
         lastCentroidX = m[0]
         lastCentroidY = m[1]
         lastSpan = m[2]
     }
 
     private fun updateGesture(event: MotionEvent) {
-        val m = measureFingers(event, -1) ?: return
+        val m = measurePointers(event, fingerIds, -1) ?: return
         val cx = m[0]
         val cy = m[1]
         val span = m[2]
@@ -484,11 +610,11 @@ class DrawingView(context: Context) : View(context) {
     private val measureResult = FloatArray(3)
 
     /** Centroid x, centroid y, and average distance from the centroid (0 for one finger). */
-    private fun measureFingers(event: MotionEvent, excludingIndex: Int): FloatArray? {
+    private fun measurePointers(event: MotionEvent, ids: List<Int>, excludingIndex: Int): FloatArray? {
         var sumX = 0f
         var sumY = 0f
         var count = 0
-        for (id in fingerIds) {
+        for (id in ids) {
             val i = event.findPointerIndex(id)
             if (i < 0 || i == excludingIndex) continue
             sumX += event.getX(i)
@@ -500,7 +626,7 @@ class DrawingView(context: Context) : View(context) {
         val cy = sumY / count
         var span = 0f
         if (count >= 2) {
-            for (id in fingerIds) {
+            for (id in ids) {
                 val i = event.findPointerIndex(id)
                 if (i < 0 || i == excludingIndex) continue
                 span += hypot(event.getX(i) - cx, event.getY(i) - cy)
@@ -513,7 +639,16 @@ class DrawingView(context: Context) : View(context) {
         return measureResult
     }
 
+    private fun intersects(a: Bounds, b: Bounds) =
+        a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top
+
+    /** Which part of the canvas is on screen, in world coordinates. */
+    fun visibleWorldBounds(): Bounds =
+        Bounds(viewport.toWorldX(0f), viewport.toWorldY(0f), viewport.toWorldX(width.toFloat()), viewport.toWorldY(height.toFloat()))
+
     private companion object {
+        /** Pictures can't be pinched smaller than this on screen, so they can't vanish. */
+        const val MIN_PICTURE_SCREEN_PX = 48f
         const val NO_POINTER = -1
         const val MIN_POINT_DISTANCE_PX = 1.5f
         const val GRID_WORLD_SPACING = 32f

@@ -56,8 +56,21 @@ import app.drawingapp.DrawingViewModel
 import app.drawingapp.Palette
 import app.drawingapp.R
 import app.drawingapp.canvas.DrawingView
+import app.drawingapp.canvas.PictureImporter
+import app.drawingapp.model.Bounds
 import app.drawingapp.model.EraseMode
 import app.drawingapp.model.Tool
+import android.util.Log
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @Composable
@@ -85,12 +98,16 @@ fun DrawingScreen(vm: DrawingViewModel, drawingId: String, onClose: () -> Unit) 
                     onErase = vm::erase
                     onEraseEnd = vm::eraseEnd
                     onDrawBlocked = vm::onDrawBlocked
+                    onPictureAdjustStart = vm::pictureAdjustStart
+                    onPictureAdjust = vm::pictureAdjust
+                    onPictureAdjustEnd = vm::pictureAdjustEnd
                     onViewportChanged = vm::onViewportChanged
                     canvasView = this
                 }
             },
             update = { view ->
                 view.drawing = vm.drawing
+                if (view.adjustingPictureId != vm.adjustingPictureId) view.adjustingPictureId = vm.adjustingPictureId
                 view.penColor = vm.penColor
                 view.penWidth = vm.penSizeDp * density
                 view.tool = vm.tool
@@ -120,6 +137,7 @@ fun DrawingScreen(vm: DrawingViewModel, drawingId: String, onClose: () -> Unit) 
                 .padding(end = 16.dp, top = 12.dp),
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AddPictureButton(vm = vm, visibleBounds = { canvasView?.visibleWorldBounds() })
                 ExportButton(onClick = { exportOpen = true })
                 LayersButton(
                     activeLayerName = vm.drawing.activeLayer.name,
@@ -140,11 +158,22 @@ fun DrawingScreen(vm: DrawingViewModel, drawingId: String, onClose: () -> Unit) 
         HiddenLayerNotice(
             trigger = vm.hiddenLayerNotice,
             layerName = vm.drawing.activeLayer.name,
+            isPicture = vm.drawing.activeLayer.isPicture,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .safeDrawingPadding()
                 .padding(bottom = 24.dp),
         )
+
+        if (vm.adjustingPictureId != null) {
+            AdjustPictureBar(
+                onDone = vm::finishAdjustingPicture,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .safeDrawingPadding()
+                    .padding(bottom = 24.dp),
+            )
+        }
 
         // While a drawing loads, show a spinner and keep the pen from drawing on the old one.
         if (vm.isLoading) {
@@ -175,9 +204,9 @@ fun DrawingScreen(vm: DrawingViewModel, drawingId: String, onClose: () -> Unit) 
     }
 }
 
-/** A short message when the pen touches a hidden layer, so it's clear why nothing appears. */
+/** A short message when the pen touches a layer it can't draw on, so it's clear why nothing appears. */
 @Composable
-private fun HiddenLayerNotice(trigger: Int, layerName: String, modifier: Modifier = Modifier) {
+private fun HiddenLayerNotice(trigger: Int, layerName: String, isPicture: Boolean, modifier: Modifier = Modifier) {
     var visible by remember { mutableStateOf(false) }
     LaunchedEffect(trigger) {
         if (trigger == 0) return@LaunchedEffect
@@ -194,10 +223,76 @@ private fun HiddenLayerNotice(trigger: Int, layerName: String, modifier: Modifie
             shadowElevation = 4.dp,
         ) {
             Text(
-                text = "\"$layerName\" is hidden. Show it in Layers to draw on it.",
+                text = if (isPicture) {
+                    "\"$layerName\" is a picture. Choose a drawing layer in Layers to draw."
+                } else {
+                    "\"$layerName\" is hidden. Show it in Layers to draw on it."
+                },
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
             )
         }
+    }
+}
+
+/** Shown while moving/resizing a picture, with a clear way out. */
+@Composable
+private fun AdjustPictureBar(onDone: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(20.dp),
+        shadowElevation = 6.dp,
+        tonalElevation = 2.dp,
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 24.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            Column {
+                Text("Place your picture", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Drag to move it. Pinch with two fingers to resize.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Button(onClick = onDone) { Text("Done") }
+        }
+    }
+}
+
+/** Opens the photo picker and adds the chosen picture on its own layer. */
+@Composable
+private fun AddPictureButton(vm: DrawingViewModel, visibleBounds: () -> Bounds?) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            vm.importingPicture = true
+            try {
+                val picture = PictureImporter.read(context, uri)
+                val visible = visibleBounds() ?: Bounds(0f, 0f, 1000f, 700f)
+                vm.addPicture(picture.bytes, picture.mimeType, picture.pixelWidth, picture.pixelHeight, visible)
+            } catch (e: Exception) {
+                Log.e("AddPicture", "Couldn't read picture", e)
+                Toast.makeText(context, "Sorry, that picture couldn't be opened.", Toast.LENGTH_LONG).show()
+            } finally {
+                vm.importingPicture = false
+            }
+        }
+    }
+    FilledTonalButton(
+        enabled = !vm.importingPicture,
+        onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+    ) {
+        if (vm.importingPicture) {
+            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        } else {
+            Icon(painterResource(R.drawable.ic_image), contentDescription = null)
+        }
+        Spacer(Modifier.width(8.dp))
+        Text("Add picture")
     }
 }
 
