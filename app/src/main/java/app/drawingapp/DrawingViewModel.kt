@@ -38,8 +38,8 @@ class DrawingViewModel : ViewModel() {
     /** Eraser diameter in dp on screen. */
     var eraserSizeDp by mutableFloatStateOf(30f)
 
-    /** The drawing as it was when the current eraser gesture began, so the gesture undoes as one step. */
-    private var beforeErase: Drawing? = null
+    /** The drawing as it was when the current gesture began, so the gesture undoes as one step. */
+    private var beforeGesture: Drawing? = null
 
     var zoomPercent by mutableIntStateOf(100)
         private set
@@ -58,17 +58,59 @@ class DrawingViewModel : ViewModel() {
         tool = Tool.Pen
     }
 
-    fun eraseStart() {
-        beforeErase = drawing
-    }
+    fun eraseStart() = beginGesture()
 
     fun erase(x0: Float, y0: Float, x1: Float, y1: Float, radius: Float) {
         drawing = Eraser.erase(drawing, drawing.activeLayerId, x0, y0, x1, y1, radius, eraseMode)
     }
 
-    fun eraseEnd() {
-        val before = beforeErase ?: return
-        beforeErase = null
+    fun eraseEnd() = endGesture()
+
+    // ---- Layers ----
+
+    var layersPanelOpen by mutableStateOf(false)
+
+    fun addLayer() = change(drawing.addLayer())
+    fun deleteLayer(id: Long) = change(drawing.deleteLayer(id))
+    fun renameLayer(id: Long, name: String) = change(drawing.renameLayer(id, name))
+    fun moveLayerUp(id: Long) = change(drawing.moveLayer(id, +1))
+    fun moveLayerDown(id: Long) = change(drawing.moveLayer(id, -1))
+
+    fun toggleLayerVisible(id: Long) {
+        val layer = drawing.layer(id) ?: return
+        change(drawing.setLayerVisible(id, !layer.visible))
+    }
+
+    /** Choosing which layer to draw on isn't an edit, so it isn't an undo step. */
+    fun selectLayer(id: Long) {
+        drawing = drawing.selectLayer(id)
+    }
+
+    /** Called continuously while the opacity slider moves; [commitLayerOpacity] ends the change. */
+    fun previewLayerOpacity(id: Long, opacity: Float) {
+        beginGesture()
+        drawing = drawing.setLayerOpacity(id, opacity)
+    }
+
+    fun commitLayerOpacity() = endGesture()
+
+    /** Shown briefly when the pen touches a hidden layer. Counts up so the same message can re-trigger. */
+    var hiddenLayerNotice by mutableIntStateOf(0)
+        private set
+
+    fun onDrawBlocked() {
+        hiddenLayerNotice++
+    }
+
+    // ---- Multi-step gestures (eraser swipes, slider drags) undo as one step ----
+
+    private fun beginGesture() {
+        if (beforeGesture == null) beforeGesture = drawing
+    }
+
+    private fun endGesture() {
+        val before = beforeGesture ?: return
+        beforeGesture = null
         if (before !== drawing) {
             history.record(before)
             refreshHistoryState()
@@ -91,6 +133,7 @@ class DrawingViewModel : ViewModel() {
     }
 
     private fun change(newDrawing: Drawing) {
+        if (newDrawing === drawing) return
         history.record(drawing)
         drawing = newDrawing
         refreshHistoryState()

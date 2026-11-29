@@ -82,13 +82,79 @@ data class Drawing(
     fun addStroke(stroke: Stroke, layerId: Long = activeLayerId): Drawing =
         copy(layers = layers.map { if (it.id == layerId) it.copy(strokes = it.strokes + stroke) else it })
 
-    /** Bounds of everything drawn on visible layers, or null if nothing is drawn. */
-    fun contentBounds(): Bounds? =
+    /** Bounds of everything drawn on visible layers (or all layers), or null if nothing is drawn. */
+    fun contentBounds(includeHidden: Boolean = false): Bounds? =
         layers.asSequence()
-            .filter { it.visible }
+            .filter { includeHidden || it.visible }
             .flatMap { it.strokes.asSequence() }
             .map { it.bounds }
             .reduceOrNull { a, b -> a.union(b) }
+
+    fun layer(id: Long): Layer? = layers.firstOrNull { it.id == id }
+
+    // ---- Layer operations. Each returns the same instance when nothing changes. ----
+
+    /** Adds a new empty layer just above the active one and makes it active. */
+    fun addLayer(): Drawing {
+        val layer = Layer(name = "Layer ${nextLayerNumber()}")
+        val index = layers.indexOfFirst { it.id == activeLayerId } + 1
+        val newLayers = layers.toMutableList().apply { add(index, layer) }
+        return copy(layers = newLayers, activeLayerId = layer.id)
+    }
+
+    /**
+     * Deletes a layer. The last remaining layer can't be deleted.
+     * If the active layer is deleted, the one below it (or above, if it was the bottom) becomes active.
+     */
+    fun deleteLayer(id: Long): Drawing {
+        if (layers.size <= 1) return this
+        val index = layers.indexOfFirst { it.id == id }
+        if (index < 0) return this
+        val remaining = layers.filterNot { it.id == id }
+        val newActive = if (id == activeLayerId) remaining[(index - 1).coerceAtLeast(0)].id else activeLayerId
+        return Drawing(remaining, newActive)
+    }
+
+    /** Moves a layer up (positive [by]) or down (negative) in the stack. */
+    fun moveLayer(id: Long, by: Int): Drawing {
+        val index = layers.indexOfFirst { it.id == id }
+        val target = index + by
+        if (index < 0 || target !in layers.indices || by == 0) return this
+        val newLayers = layers.toMutableList()
+        newLayers.add(target, newLayers.removeAt(index))
+        return copy(layers = newLayers)
+    }
+
+    fun selectLayer(id: Long): Drawing =
+        if (id == activeLayerId || layer(id) == null) this else copy(activeLayerId = id)
+
+    fun renameLayer(id: Long, name: String): Drawing {
+        val clean = name.trim()
+        if (clean.isEmpty()) return this
+        return updateLayer(id) { it.copy(name = clean) }
+    }
+
+    fun setLayerVisible(id: Long, visible: Boolean) = updateLayer(id) { it.copy(visible = visible) }
+
+    fun setLayerOpacity(id: Long, opacity: Float) = updateLayer(id) { it.copy(opacity = opacity.coerceIn(0f, 1f)) }
+
+    private fun updateLayer(id: Long, transform: (Layer) -> Layer): Drawing {
+        var changed = false
+        val newLayers = layers.map {
+            if (it.id != id) return@map it
+            val updated = transform(it)
+            if (updated != it) changed = true
+            updated
+        }
+        return if (changed) copy(layers = newLayers) else this
+    }
+
+    /** One more than the highest "Layer N" name in use, so new names don't repeat. */
+    private fun nextLayerNumber(): Int {
+        val pattern = Regex("""^Layer (\d+)$""")
+        val highest = layers.mapNotNull { pattern.find(it.name)?.groupValues?.get(1)?.toIntOrNull() }.maxOrNull() ?: 0
+        return maxOf(highest, layers.size) + 1
+    }
 
     companion object {
         fun new(): Drawing {

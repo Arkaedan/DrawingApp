@@ -1,0 +1,63 @@
+package app.drawingapp.canvas
+
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import app.drawingapp.model.Bounds
+import app.drawingapp.model.Stroke
+import java.util.WeakHashMap
+
+/**
+ * Draws strokes onto an Android canvas (already transformed to world coordinates).
+ * Shared by the main canvas and the layer thumbnails. Main thread only.
+ */
+object StrokeRenderer {
+    private val pathCache = WeakHashMap<Stroke, Path>()
+
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+
+    /**
+     * Draws [strokes], skipping any outside [visible] (if given).
+     * [minWidth] keeps very thin lines visible when drawn very small, e.g. in thumbnails.
+     */
+    fun drawStrokes(canvas: Canvas, strokes: List<Stroke>, visible: Bounds? = null, minWidth: Float = 0f) {
+        for (stroke in strokes) {
+            if (visible != null && !intersects(stroke.bounds, visible)) continue
+            drawStroke(canvas, stroke, minWidth)
+        }
+    }
+
+    fun drawStroke(canvas: Canvas, stroke: Stroke, minWidth: Float = 0f) {
+        val width = maxOf(stroke.width, minWidth)
+        if (stroke.pointCount == 1) {
+            dotPaint.color = stroke.color
+            canvas.drawCircle(stroke.points[0], stroke.points[1], width / 2f, dotPaint)
+            return
+        }
+        val path = pathCache.getOrPut(stroke) { StrokePaths.build(stroke.points, stroke.points.size) }
+        strokePaint.color = stroke.color
+        strokePaint.strokeWidth = width
+        canvas.drawPath(path, strokePaint)
+    }
+
+    /** Draws an unfinished line straight from its points (not cached, since it changes every frame). */
+    fun drawLive(canvas: Canvas, points: FloatArray, size: Int, color: Int, width: Float, scratch: Path) {
+        if (size == 2) {
+            dotPaint.color = color
+            canvas.drawCircle(points[0], points[1], width / 2f, dotPaint)
+            return
+        }
+        StrokePaths.build(points, size, scratch)
+        strokePaint.color = color
+        strokePaint.strokeWidth = width
+        canvas.drawPath(scratch, strokePaint)
+    }
+
+    private fun intersects(a: Bounds, b: Bounds) =
+        a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top
+}

@@ -14,7 +14,6 @@ import app.drawingapp.model.Bounds
 import app.drawingapp.model.Drawing
 import app.drawingapp.model.Stroke
 import app.drawingapp.model.Tool
-import java.util.WeakHashMap
 import kotlin.math.hypot
 
 /**
@@ -66,6 +65,9 @@ class DrawingView(context: Context) : View(context) {
     var onErase: (x0: Float, y0: Float, x1: Float, y1: Float, radius: Float) -> Unit = { _, _, _, _, _ -> }
     var onEraseEnd: () -> Unit = {}
 
+    /** Called when the pen touches down but the active layer is hidden, so nothing can be drawn. */
+    var onDrawBlocked: () -> Unit = {}
+
     /** Called whenever the user pans or zooms. */
     var onViewportChanged: (Viewport) -> Unit = {}
 
@@ -80,13 +82,6 @@ class DrawingView(context: Context) : View(context) {
     private val density = resources.displayMetrics.density
 
     // ---- Rendering ----
-    private val pathCache = WeakHashMap<Stroke, Path>()
-    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFD3D3DB.toInt()
         strokeCap = Paint.Cap.ROUND
@@ -173,19 +168,25 @@ class DrawingView(context: Context) : View(context) {
         canvas.translate(vp.offsetX, vp.offsetY)
         canvas.scale(vp.scale, vp.scale)
 
+        val drawingLive = strokePointerId != NO_POINTER && !erasing
         for (layer in drawing.layers) {
-            if (!layer.visible || layer.strokes.isEmpty()) continue
+            if (!layer.visible) continue
+            val isActive = layer.id == drawing.activeLayerId
+            // The line being drawn belongs to the active layer, so draw it there:
+            // under the layers above, and with this layer's opacity.
+            val hasLive = isActive && (drawingLive || pendingStroke != null)
+            if (layer.strokes.isEmpty() && !hasLive) continue
+
             val translucent = layer.opacity < 1f
             if (translucent) canvas.saveLayerAlpha(null, (layer.opacity * 255).toInt())
-            for (stroke in layer.strokes) {
-                if (intersects(stroke.bounds, visible)) drawStroke(canvas, stroke)
+            StrokeRenderer.drawStrokes(canvas, layer.strokes, visible)
+            if (isActive) {
+                pendingStroke?.let { StrokeRenderer.drawStroke(canvas, it) }
+                if (drawingLive) {
+                    StrokeRenderer.drawLive(canvas, points, pointsSize, currentColor, currentWidth, currentPath)
+                }
             }
             if (translucent) canvas.restore()
-        }
-        pendingStroke?.let { drawStroke(canvas, it) }
-
-        if (strokePointerId != NO_POINTER && !erasing) {
-            drawPoints(canvas, points, pointsSize, currentColor, currentWidth, currentPath)
         }
         canvas.restore()
 
@@ -194,30 +195,6 @@ class DrawingView(context: Context) : View(context) {
             canvas.drawCircle(cursorX, cursorY, r, cursorOuterPaint)
             canvas.drawCircle(cursorX, cursorY, r - cursorOuterPaint.strokeWidth, cursorInnerPaint)
         }
-    }
-
-    private fun drawStroke(canvas: Canvas, stroke: Stroke) {
-        if (stroke.pointCount == 1) {
-            dotPaint.color = stroke.color
-            canvas.drawCircle(stroke.points[0], stroke.points[1], stroke.width / 2f, dotPaint)
-            return
-        }
-        val path = pathCache.getOrPut(stroke) { StrokePaths.build(stroke.points, stroke.points.size) }
-        strokePaint.color = stroke.color
-        strokePaint.strokeWidth = stroke.width
-        canvas.drawPath(path, strokePaint)
-    }
-
-    private fun drawPoints(canvas: Canvas, pts: FloatArray, size: Int, color: Int, width: Float, path: Path) {
-        if (size == 2) {
-            dotPaint.color = color
-            canvas.drawCircle(pts[0], pts[1], width / 2f, dotPaint)
-            return
-        }
-        StrokePaths.build(pts, size, path)
-        strokePaint.color = color
-        strokePaint.strokeWidth = width
-        canvas.drawPath(path, strokePaint)
     }
 
     /** A light dot grid so you can see the canvas move. Spacing doubles/halves to stay comfortable. */
@@ -255,7 +232,14 @@ class DrawingView(context: Context) : View(context) {
                 if (isPen(event.getToolType(index))) {
                     if (strokePointerId == NO_POINTER) {
                         stopFingerGesture()
-                        if (shouldErase(event, index)) startErase(event, index) else startStroke(event, index)
+                        if (!drawing.activeLayer.visible) {
+                            // Drawing on a hidden layer would be invisible and confusing.
+                            onDrawBlocked()
+                        } else if (shouldErase(event, index)) {
+                            startErase(event, index)
+                        } else {
+                            startStroke(event, index)
+                        }
                     }
                 } else if (strokePointerId == NO_POINTER && !palmLikely()) {
                     fingerIds += event.getPointerId(index)
@@ -513,9 +497,6 @@ class DrawingView(context: Context) : View(context) {
         measureResult[2] = span
         return measureResult
     }
-
-    private fun intersects(a: Bounds, b: Bounds) =
-        a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top
 
     private companion object {
         const val NO_POINTER = -1

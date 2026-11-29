@@ -28,6 +28,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +70,7 @@ fun DrawingScreen(vm: DrawingViewModel) {
                     onEraseStart = vm::eraseStart
                     onErase = vm::erase
                     onEraseEnd = vm::eraseEnd
+                    onDrawBlocked = vm::onDrawBlocked
                     onViewportChanged = vm::onViewportChanged
                     canvasView = this
                 }
@@ -91,6 +94,57 @@ fun DrawingScreen(vm: DrawingViewModel) {
                 .safeDrawingPadding()
                 .padding(start = 16.dp, top = 8.dp),
         )
+
+        // Layers live on the right: a button showing the current layer, and the panel below it.
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .safeDrawingPadding()
+                .padding(end = 16.dp, top = 12.dp),
+        ) {
+            LayersButton(
+                activeLayerName = vm.drawing.activeLayer.name,
+                onClick = { vm.layersPanelOpen = !vm.layersPanelOpen },
+            )
+            if (vm.layersPanelOpen) LayersPanel(vm)
+        }
+
+        HiddenLayerNotice(
+            trigger = vm.hiddenLayerNotice,
+            layerName = vm.drawing.activeLayer.name,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .safeDrawingPadding()
+                .padding(bottom = 24.dp),
+        )
+    }
+}
+
+/** A short message when the pen touches a hidden layer, so it's clear why nothing appears. */
+@Composable
+private fun HiddenLayerNotice(trigger: Int, layerName: String, modifier: Modifier = Modifier) {
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(trigger) {
+        if (trigger == 0) return@LaunchedEffect
+        visible = true
+        delay(2500)
+        visible = false
+    }
+    if (visible) {
+        Surface(
+            modifier = modifier,
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.inverseSurface,
+            contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+            shadowElevation = 4.dp,
+        ) {
+            Text(
+                text = "\"$layerName\" is hidden. Show it in Layers to draw on it.",
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+            )
+        }
     }
 }
 
