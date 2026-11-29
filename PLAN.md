@@ -68,7 +68,7 @@ Each phase ends with something you can try on the tablet.
    Build and install with `.\scripts\run-on-tablet.ps1`.
 1. ✅ **Draw.** S Pen drawing with smooth lines, colour and size pickers, finger pan/zoom on the
    infinite canvas, undo/redo.
-2. **Erase.** Both eraser modes and the toggle.
+2. ✅ **Erase.** Both eraser modes and the toggle.
 3. **Layers.** Add, delete, rename, reorder, hide/show, opacity, choose the active layer.
 4. **Save & open.** SVG file format, autosave, home-screen gallery with thumbnails.
 5. **Export.** SVG and PNG export through the system save screen / share sheet.

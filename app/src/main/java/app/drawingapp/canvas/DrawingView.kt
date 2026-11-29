@@ -13,6 +13,7 @@ import android.view.View
 import app.drawingapp.model.Bounds
 import app.drawingapp.model.Drawing
 import app.drawingapp.model.Stroke
+import app.drawingapp.model.Tool
 import java.util.WeakHashMap
 import kotlin.math.hypot
 
@@ -47,8 +48,23 @@ class DrawingView(context: Context) : View(context) {
      */
     var penWidth: Float = 8f
 
+    /** Which tool the pen uses. The pen's eraser end or side button always erase. */
+    var tool: Tool = Tool.Pen
+        set(value) {
+            field = value
+            if (value != Tool.Eraser) hideEraserCursor()
+        }
+
+    /** Eraser diameter in screen pixels. The eraser is sized to the screen, so zooming in gives finer erasing. */
+    var eraserSizePx: Float = 60f
+
     /** Called when the pen lifts, with the finished stroke in world coordinates. */
     var onStrokeFinished: (Stroke) -> Unit = {}
+
+    /** Erasing: start, each movement (world coordinates and eraser radius), end. */
+    var onEraseStart: () -> Unit = {}
+    var onErase: (x0: Float, y0: Float, x1: Float, y1: Float, radius: Float) -> Unit = { _, _, _, _, _ -> }
+    var onEraseEnd: () -> Unit = {}
 
     /** Called whenever the user pans or zooms. */
     var onViewportChanged: (Viewport) -> Unit = {}
@@ -88,6 +104,25 @@ class DrawingView(context: Context) : View(context) {
 
     /** The stroke just finished, drawn until the updated [drawing] arrives so nothing flickers. */
     private var pendingStroke: Stroke? = null
+
+    // ---- Eraser in progress ----
+    /** True when the active pen pointer is erasing rather than drawing. */
+    private var erasing = false
+    private var lastEraseX = 0f
+    private var lastEraseY = 0f
+    private var cursorVisible = false
+    private var cursorX = 0f
+    private var cursorY = 0f
+    private val cursorOuterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = 0xCC424242.toInt()
+        strokeWidth = 1.5f * resources.displayMetrics.density
+    }
+    private val cursorInnerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = 0xCCFFFFFF.toInt()
+        strokeWidth = 1.5f * resources.displayMetrics.density
+    }
 
     // ---- Finger pan/zoom ----
     private val fingerIds = ArrayList<Int>(4)
@@ -149,10 +184,16 @@ class DrawingView(context: Context) : View(context) {
         }
         pendingStroke?.let { drawStroke(canvas, it) }
 
-        if (strokePointerId != NO_POINTER) {
+        if (strokePointerId != NO_POINTER && !erasing) {
             drawPoints(canvas, points, pointsSize, currentColor, currentWidth, currentPath)
         }
         canvas.restore()
+
+        if (cursorVisible) {
+            val r = eraserSizePx / 2f
+            canvas.drawCircle(cursorX, cursorY, r, cursorOuterPaint)
+            canvas.drawCircle(cursorX, cursorY, r - cursorOuterPaint.strokeWidth, cursorInnerPaint)
+        }
     }
 
     private fun drawStroke(canvas: Canvas, stroke: Stroke) {
@@ -214,7 +255,7 @@ class DrawingView(context: Context) : View(context) {
                 if (isPen(event.getToolType(index))) {
                     if (strokePointerId == NO_POINTER) {
                         stopFingerGesture()
-                        startStroke(event, index)
+                        if (shouldErase(event, index)) startErase(event, index) else startStroke(event, index)
                     }
                 } else if (strokePointerId == NO_POINTER && !palmLikely()) {
                     fingerIds += event.getPointerId(index)
@@ -223,7 +264,9 @@ class DrawingView(context: Context) : View(context) {
             }
 
             MotionEvent.ACTION_MOVE -> {
-                if (strokePointerId != NO_POINTER) continueStroke(event)
+                if (strokePointerId != NO_POINTER) {
+                    if (erasing) continueErase(event) else continueStroke(event)
+                }
                 if (fingerIds.isNotEmpty()) updateGesture(event)
             }
 
@@ -231,7 +274,10 @@ class DrawingView(context: Context) : View(context) {
                 val index = event.actionIndex
                 val id = event.getPointerId(index)
                 if (id == strokePointerId) {
-                    if (wasCanceled(event)) {
+                    if (erasing) {
+                        continueErase(event)
+                        finishErase()
+                    } else if (wasCanceled(event)) {
                         cancelStroke()
                     } else {
                         continueStroke(event)
@@ -244,7 +290,7 @@ class DrawingView(context: Context) : View(context) {
             }
 
             MotionEvent.ACTION_CANCEL -> {
-                cancelStroke()
+                if (erasing) finishErase() else cancelStroke()
                 stopFingerGesture()
             }
         }
@@ -252,16 +298,47 @@ class DrawingView(context: Context) : View(context) {
     }
 
     override fun onHoverEvent(event: MotionEvent): Boolean {
-        if (isPen(event.getToolType(0)) && event.getToolType(0) != MotionEvent.TOOL_TYPE_MOUSE) {
+        val toolType = event.getToolType(0)
+        if (isPen(toolType)) {
+            val isStylus = toolType != MotionEvent.TOOL_TYPE_MOUSE
             when (event.actionMasked) {
-                MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> penHovering = true
+                MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
+                    if (isStylus) penHovering = true
+                    // Show where the eraser will land before it touches.
+                    if (tool == Tool.Eraser || toolType == MotionEvent.TOOL_TYPE_ERASER) {
+                        showEraserCursor(event.x, event.y)
+                    } else {
+                        hideEraserCursor()
+                    }
+                }
                 MotionEvent.ACTION_HOVER_EXIT -> {
-                    penHovering = false
-                    penLastNearTime = SystemClock.uptimeMillis()
+                    if (isStylus) {
+                        penHovering = false
+                        penLastNearTime = SystemClock.uptimeMillis()
+                    }
+                    if (strokePointerId == NO_POINTER) hideEraserCursor()
                 }
             }
         }
         return super.onHoverEvent(event)
+    }
+
+    private fun shouldErase(event: MotionEvent, index: Int) =
+        tool == Tool.Eraser ||
+            event.getToolType(index) == MotionEvent.TOOL_TYPE_ERASER ||
+            (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
+
+    private fun showEraserCursor(x: Float, y: Float) {
+        cursorVisible = true
+        cursorX = x
+        cursorY = y
+        invalidate()
+    }
+
+    private fun hideEraserCursor() {
+        if (!cursorVisible) return
+        cursorVisible = false
+        invalidate()
     }
 
     private fun isPen(toolType: Int) =
@@ -332,6 +409,50 @@ class DrawingView(context: Context) : View(context) {
         pointsSize = 0
         invalidate()
     }
+
+    // ---- Eraser ----
+
+    private fun startErase(event: MotionEvent, index: Int) {
+        strokePointerId = event.getPointerId(index)
+        erasing = true
+        requestUnbufferedDispatch(event)
+        val sx = event.getX(index)
+        val sy = event.getY(index)
+        lastEraseX = viewport.toWorldX(sx)
+        lastEraseY = viewport.toWorldY(sy)
+        onEraseStart()
+        onErase(lastEraseX, lastEraseY, lastEraseX, lastEraseY, eraserRadiusWorld())
+        showEraserCursor(sx, sy)
+    }
+
+    private fun continueErase(event: MotionEvent) {
+        val index = event.findPointerIndex(strokePointerId)
+        if (index < 0) return
+        for (h in 0 until event.historySize) {
+            eraseTo(event.getHistoricalX(index, h), event.getHistoricalY(index, h))
+        }
+        eraseTo(event.getX(index), event.getY(index))
+        showEraserCursor(event.getX(index), event.getY(index))
+    }
+
+    private fun eraseTo(sx: Float, sy: Float) {
+        val wx = viewport.toWorldX(sx)
+        val wy = viewport.toWorldY(sy)
+        onErase(lastEraseX, lastEraseY, wx, wy, eraserRadiusWorld())
+        lastEraseX = wx
+        lastEraseY = wy
+    }
+
+    private fun finishErase() {
+        erasing = false
+        strokePointerId = NO_POINTER
+        onEraseEnd()
+        penLastNearTime = SystemClock.uptimeMillis()
+        // Keep the circle showing only if the eraser tool is still hovering.
+        if (!(tool == Tool.Eraser && penHovering)) hideEraserCursor()
+    }
+
+    private fun eraserRadiusWorld() = (eraserSizePx / 2f) / viewport.scale
 
     // ---- Fingers ----
 

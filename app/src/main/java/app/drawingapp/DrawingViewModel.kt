@@ -8,8 +8,11 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import app.drawingapp.canvas.Viewport
 import app.drawingapp.model.Drawing
+import app.drawingapp.model.EraseMode
+import app.drawingapp.model.Eraser
 import app.drawingapp.model.History
 import app.drawingapp.model.Stroke
+import app.drawingapp.model.Tool
 import kotlin.math.roundToInt
 
 /** Holds the open drawing, tool settings and undo history. Survives screen rotation. */
@@ -29,6 +32,15 @@ class DrawingViewModel : ViewModel() {
     /** Pen thickness in dp at 100% zoom. Fixed on the drawing, whatever the zoom level. */
     var penSizeDp by mutableFloatStateOf(4f)
 
+    var tool by mutableStateOf(Tool.Pen)
+    var eraseMode by mutableStateOf(EraseMode.RubOut)
+
+    /** Eraser diameter in dp on screen. */
+    var eraserSizeDp by mutableFloatStateOf(30f)
+
+    /** The drawing as it was when the current eraser gesture began, so the gesture undoes as one step. */
+    private var beforeErase: Drawing? = null
+
     var zoomPercent by mutableIntStateOf(100)
         private set
 
@@ -39,6 +51,29 @@ class DrawingViewModel : ViewModel() {
     private val history = History<Drawing>()
 
     fun addStroke(stroke: Stroke) = change(drawing.addStroke(stroke))
+
+    /** Picking a colour means you want to draw, so it also switches back to the pen. */
+    fun pickColor(color: Int) {
+        penColor = color
+        tool = Tool.Pen
+    }
+
+    fun eraseStart() {
+        beforeErase = drawing
+    }
+
+    fun erase(x0: Float, y0: Float, x1: Float, y1: Float, radius: Float) {
+        drawing = Eraser.erase(drawing, drawing.activeLayerId, x0, y0, x1, y1, radius, eraseMode)
+    }
+
+    fun eraseEnd() {
+        val before = beforeErase ?: return
+        beforeErase = null
+        if (before !== drawing) {
+            history.record(before)
+            refreshHistoryState()
+        }
+    }
 
     fun undo() {
         history.undo(drawing)?.let { drawing = it }

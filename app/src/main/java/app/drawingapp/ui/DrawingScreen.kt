@@ -49,6 +49,8 @@ import app.drawingapp.DrawingViewModel
 import app.drawingapp.Palette
 import app.drawingapp.R
 import app.drawingapp.canvas.DrawingView
+import app.drawingapp.model.EraseMode
+import app.drawingapp.model.Tool
 import kotlin.math.roundToInt
 
 @Composable
@@ -63,6 +65,9 @@ fun DrawingScreen(vm: DrawingViewModel) {
                 DrawingView(context).apply {
                     restoreViewport(vm.viewport)
                     onStrokeFinished = vm::addStroke
+                    onEraseStart = vm::eraseStart
+                    onErase = vm::erase
+                    onEraseEnd = vm::eraseEnd
                     onViewportChanged = vm::onViewportChanged
                     canvasView = this
                 }
@@ -71,6 +76,8 @@ fun DrawingScreen(vm: DrawingViewModel) {
                 view.drawing = vm.drawing
                 view.penColor = vm.penColor
                 view.penWidth = vm.penSizeDp * density
+                view.tool = vm.tool
+                view.eraserSizePx = vm.eraserSizeDp * density
             },
         )
 
@@ -78,10 +85,11 @@ fun DrawingScreen(vm: DrawingViewModel) {
             vm = vm,
             onShowWholeDrawing = { canvasView?.showWholeDrawing() },
             onZoomToActualSize = { canvasView?.zoomToActualSize() },
+            // Pinned to the left so the tool buttons never move when the toolbar changes width.
             modifier = Modifier
-                .align(Alignment.TopCenter)
+                .align(Alignment.TopStart)
                 .safeDrawingPadding()
-                .padding(top = 8.dp),
+                .padding(start = 16.dp, top = 8.dp),
         )
     }
 }
@@ -103,12 +111,40 @@ private fun Toolbar(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            FilledTonalIconToggleButton(checked = true, onCheckedChange = {}) {
-                Icon(painterResource(R.drawable.ic_pen), contentDescription = "Pen")
+            ToolButton(
+                selected = vm.tool == Tool.Pen,
+                icon = R.drawable.ic_pen,
+                description = "Pen",
+                onClick = { vm.tool = Tool.Pen },
+            )
+            ToolButton(
+                selected = vm.tool == Tool.Eraser,
+                icon = R.drawable.ic_eraser,
+                description = "Eraser",
+                onClick = { vm.tool = Tool.Eraser },
+            )
+            if (vm.tool == Tool.Eraser) {
+                EraseModeButton(mode = vm.eraseMode, onPick = { vm.eraseMode = it })
             }
             Separator()
-            ColorButton(color = vm.penColor, onPick = { vm.penColor = it })
-            SizeButton(sizeDp = vm.penSizeDp, color = vm.penColor, onChange = { vm.penSizeDp = it })
+            ColorButton(color = vm.penColor, onPick = vm::pickColor)
+            if (vm.tool == Tool.Eraser) {
+                SizeButton(
+                    title = "Eraser size",
+                    sizeDp = vm.eraserSizeDp,
+                    range = MIN_ERASER_DP..MAX_ERASER_DP,
+                    onChange = { vm.eraserSizeDp = it },
+                    preview = { EraserPreview(sizeDp = vm.eraserSizeDp) },
+                )
+            } else {
+                SizeButton(
+                    title = "Brush size",
+                    sizeDp = vm.penSizeDp,
+                    range = MIN_SIZE_DP..MAX_SIZE_DP,
+                    onChange = { vm.penSizeDp = it },
+                    preview = { BrushPreview(sizeDp = vm.penSizeDp, color = vm.penColor) },
+                )
+            }
             Separator()
             IconButton(onClick = vm::undo, enabled = vm.canUndo) {
                 Icon(painterResource(R.drawable.ic_undo), contentDescription = "Undo")
@@ -188,19 +224,92 @@ private fun Swatch(color: Int, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SizeButton(sizeDp: Float, color: Int, onChange: (Float) -> Unit) {
+private fun ToolButton(selected: Boolean, icon: Int, description: String, onClick: () -> Unit) {
+    FilledTonalIconToggleButton(checked = selected, onCheckedChange = { onClick() }) {
+        Icon(painterResource(icon), contentDescription = description)
+    }
+}
+
+/** Shows the current eraser mode in words; tap to switch. Only visible while the eraser is selected. */
+@Composable
+private fun EraseModeButton(mode: EraseMode, onPick: (EraseMode) -> Unit) {
     var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }) {
+            Text(
+                text = if (mode == EraseMode.RubOut) "Rub out ▾" else "Whole lines ▾",
+                style = MaterialTheme.typography.labelLarge,
+            )
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            EraseModeItem(
+                title = "Rub out",
+                explanation = "Erases only the parts you rub over",
+                selected = mode == EraseMode.RubOut,
+                onClick = {
+                    onPick(EraseMode.RubOut)
+                    open = false
+                },
+            )
+            EraseModeItem(
+                title = "Whole lines",
+                explanation = "Erases any line you touch, all of it",
+                selected = mode == EraseMode.WholeLines,
+                onClick = {
+                    onPick(EraseMode.WholeLines)
+                    open = false
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun EraseModeItem(title: String, explanation: String, selected: Boolean, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = {
+            Column(Modifier.padding(vertical = 4.dp)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    explanation,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        leadingIcon = {
+            if (selected) {
+                Icon(painterResource(R.drawable.ic_check), contentDescription = "Selected")
+            } else {
+                Box(Modifier.size(24.dp))
+            }
+        },
+        onClick = onClick,
+    )
+}
+
+@Composable
+private fun SizeButton(
+    title: String,
+    sizeDp: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onChange: (Float) -> Unit,
+    preview: @Composable () -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    // The toolbar dot grows with the size, scaled so the whole range fits the button.
+    val fraction = (sizeDp - range.start) / (range.endInclusive - range.start)
     Box {
         IconButton(onClick = { open = true }) {
             Box(
                 modifier = Modifier
                     .size(28.dp)
-                    .semantics { contentDescription = "Brush size" },
+                    .semantics { contentDescription = title },
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
                     Modifier
-                        .size(sizeDp.coerceIn(4f, 26f).dp)
+                        .size((4f + fraction * 22f).dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.onSurface),
                 )
@@ -212,11 +321,29 @@ private fun SizeButton(sizeDp: Float, color: Int, onChange: (Float) -> Unit) {
                     .width(320.dp)
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
-                Text("Brush size: ${sizeDp.roundToInt()}", style = MaterialTheme.typography.titleSmall)
-                BrushPreview(sizeDp = sizeDp, color = color)
-                Slider(value = sizeDp, onValueChange = onChange, valueRange = MIN_SIZE_DP..MAX_SIZE_DP)
+                Text("$title: ${sizeDp.roundToInt()}", style = MaterialTheme.typography.titleSmall)
+                preview()
+                Slider(value = sizeDp, onValueChange = onChange, valueRange = range)
             }
         }
+    }
+}
+
+/** The eraser circle at its real on-screen size. */
+@Composable
+private fun EraserPreview(sizeDp: Float) {
+    val outline = MaterialTheme.colorScheme.onSurfaceVariant
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height((MAX_ERASER_DP + 16f).dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(sizeDp.dp)
+                .border(1.5.dp, outline, CircleShape),
+        )
     }
 }
 
@@ -268,3 +395,5 @@ private fun ZoomButton(percent: Int, onShowWholeDrawing: () -> Unit, onZoomToAct
 
 private const val MIN_SIZE_DP = 1f
 private const val MAX_SIZE_DP = 40f
+private const val MIN_ERASER_DP = 8f
+private const val MAX_ERASER_DP = 120f
