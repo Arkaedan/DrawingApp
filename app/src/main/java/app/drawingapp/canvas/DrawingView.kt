@@ -1,0 +1,405 @@
+package app.drawingapp.canvas
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.os.Build
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
+import app.drawingapp.model.Bounds
+import app.drawingapp.model.Drawing
+import app.drawingapp.model.Stroke
+import java.util.WeakHashMap
+import kotlin.math.hypot
+
+/**
+ * The infinite canvas. Shows a [Drawing] and turns input into new strokes.
+ *
+ * Input rules:
+ *  - The S Pen (or a mouse) draws.
+ *  - One finger pans, two fingers pinch-zoom.
+ *  - Fingers are ignored while the pen is hovering near the screen, so a resting palm
+ *    doesn't move the canvas.
+ */
+@SuppressLint("ViewConstructor")
+class DrawingView(context: Context) : View(context) {
+
+    /** What to show. Setting a new drawing also removes the just-finished stroke overlay. */
+    var drawing: Drawing = Drawing.new()
+        set(value) {
+            if (field === value) return
+            field = value
+            pendingStroke = null
+            invalidate()
+        }
+
+    /** ARGB colour for new strokes. */
+    var penColor: Int = Color.BLACK
+
+    /**
+     * Pen width in canvas units: how many pixels thick the line looks at 100% zoom.
+     * It doesn't depend on the current zoom, so lines keep a consistent thickness in the
+     * finished drawing however far you zoom in or out while working.
+     */
+    var penWidth: Float = 8f
+
+    /** Called when the pen lifts, with the finished stroke in world coordinates. */
+    var onStrokeFinished: (Stroke) -> Unit = {}
+
+    /** Called whenever the user pans or zooms. */
+    var onViewportChanged: (Viewport) -> Unit = {}
+
+    var viewport = Viewport()
+        private set(value) {
+            if (field == value) return
+            field = value
+            onViewportChanged(value)
+            invalidate()
+        }
+
+    private val density = resources.displayMetrics.density
+
+    // ---- Rendering ----
+    private val pathCache = WeakHashMap<Stroke, Path>()
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFD3D3DB.toInt()
+        strokeCap = Paint.Cap.ROUND
+        strokeWidth = 2.5f * density
+    }
+    private var gridPoints = FloatArray(0)
+
+    // ---- Stroke in progress ----
+    private var strokePointerId = NO_POINTER
+    private var points = FloatArray(512)
+    private var pointsSize = 0
+    private var currentColor = Color.BLACK
+    private var currentWidth = 1f
+    private val currentPath = Path()
+
+    /** The stroke just finished, drawn until the updated [drawing] arrives so nothing flickers. */
+    private var pendingStroke: Stroke? = null
+
+    // ---- Finger pan/zoom ----
+    private val fingerIds = ArrayList<Int>(4)
+    private var lastCentroidX = 0f
+    private var lastCentroidY = 0f
+    private var lastSpan = 0f
+
+    // ---- Palm rejection ----
+    private var penHovering = false
+    private var penLastNearTime = 0L
+
+    init {
+        isFocusable = true
+        contentDescription = "Drawing canvas"
+    }
+
+    // ------------------------------------------------------------------ View commands
+
+    fun restoreViewport(value: Viewport) {
+        viewport = value
+    }
+
+    /** Zoom so the whole drawing is visible (or back to the start if it's empty). */
+    fun showWholeDrawing() {
+        val content = drawing.contentBounds()
+        viewport = if (content == null || width == 0) {
+            Viewport()
+        } else {
+            Viewport.fit(content, width.toFloat(), height.toFloat(), padding = 48f * density)
+        }
+    }
+
+    /** Back to 100% zoom, keeping the centre of the screen where it is. */
+    fun zoomToActualSize() {
+        viewport = viewport.zoomBy(1f / viewport.scale, width / 2f, height / 2f)
+    }
+
+    // ------------------------------------------------------------------ Drawing
+
+    override fun onDraw(canvas: Canvas) {
+        canvas.drawColor(Color.WHITE)
+        drawGrid(canvas)
+
+        val vp = viewport
+        val visible = Bounds(vp.toWorldX(0f), vp.toWorldY(0f), vp.toWorldX(width.toFloat()), vp.toWorldY(height.toFloat()))
+
+        canvas.save()
+        canvas.translate(vp.offsetX, vp.offsetY)
+        canvas.scale(vp.scale, vp.scale)
+
+        for (layer in drawing.layers) {
+            if (!layer.visible || layer.strokes.isEmpty()) continue
+            val translucent = layer.opacity < 1f
+            if (translucent) canvas.saveLayerAlpha(null, (layer.opacity * 255).toInt())
+            for (stroke in layer.strokes) {
+                if (intersects(stroke.bounds, visible)) drawStroke(canvas, stroke)
+            }
+            if (translucent) canvas.restore()
+        }
+        pendingStroke?.let { drawStroke(canvas, it) }
+
+        if (strokePointerId != NO_POINTER) {
+            drawPoints(canvas, points, pointsSize, currentColor, currentWidth, currentPath)
+        }
+        canvas.restore()
+    }
+
+    private fun drawStroke(canvas: Canvas, stroke: Stroke) {
+        if (stroke.pointCount == 1) {
+            dotPaint.color = stroke.color
+            canvas.drawCircle(stroke.points[0], stroke.points[1], stroke.width / 2f, dotPaint)
+            return
+        }
+        val path = pathCache.getOrPut(stroke) { StrokePaths.build(stroke.points, stroke.points.size) }
+        strokePaint.color = stroke.color
+        strokePaint.strokeWidth = stroke.width
+        canvas.drawPath(path, strokePaint)
+    }
+
+    private fun drawPoints(canvas: Canvas, pts: FloatArray, size: Int, color: Int, width: Float, path: Path) {
+        if (size == 2) {
+            dotPaint.color = color
+            canvas.drawCircle(pts[0], pts[1], width / 2f, dotPaint)
+            return
+        }
+        StrokePaths.build(pts, size, path)
+        strokePaint.color = color
+        strokePaint.strokeWidth = width
+        canvas.drawPath(path, strokePaint)
+    }
+
+    /** A light dot grid so you can see the canvas move. Spacing doubles/halves to stay comfortable. */
+    private fun drawGrid(canvas: Canvas) {
+        var spacing = GRID_WORLD_SPACING * viewport.scale
+        val minSpacing = 22f * density
+        val maxSpacing = 44f * density
+        while (spacing < minSpacing) spacing *= 2f
+        while (spacing > maxSpacing) spacing /= 2f
+
+        val startX = ((viewport.offsetX % spacing) + spacing) % spacing
+        val startY = ((viewport.offsetY % spacing) + spacing) % spacing
+        val cols = ((width - startX) / spacing).toInt() + 1
+        val rows = ((height - startY) / spacing).toInt() + 1
+        val needed = cols * rows * 2
+        if (gridPoints.size < needed) gridPoints = FloatArray(needed)
+        var k = 0
+        for (r in 0 until rows) {
+            val y = startY + r * spacing
+            for (c in 0 until cols) {
+                gridPoints[k++] = startX + c * spacing
+                gridPoints[k++] = y
+            }
+        }
+        canvas.drawPoints(gridPoints, 0, k, gridPaint)
+    }
+
+    // ------------------------------------------------------------------ Input
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                val index = event.actionIndex
+                if (isPen(event.getToolType(index))) {
+                    if (strokePointerId == NO_POINTER) {
+                        stopFingerGesture()
+                        startStroke(event, index)
+                    }
+                } else if (strokePointerId == NO_POINTER && !palmLikely()) {
+                    fingerIds += event.getPointerId(index)
+                    resetGestureBaseline(event)
+                }
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                if (strokePointerId != NO_POINTER) continueStroke(event)
+                if (fingerIds.isNotEmpty()) updateGesture(event)
+            }
+
+            MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {
+                val index = event.actionIndex
+                val id = event.getPointerId(index)
+                if (id == strokePointerId) {
+                    if (wasCanceled(event)) {
+                        cancelStroke()
+                    } else {
+                        continueStroke(event)
+                        finishStroke()
+                    }
+                } else if (fingerIds.remove(id)) {
+                    resetGestureBaseline(event, excludingIndex = index)
+                }
+                if (event.actionMasked == MotionEvent.ACTION_UP) stopFingerGesture()
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                cancelStroke()
+                stopFingerGesture()
+            }
+        }
+        return true
+    }
+
+    override fun onHoverEvent(event: MotionEvent): Boolean {
+        if (isPen(event.getToolType(0)) && event.getToolType(0) != MotionEvent.TOOL_TYPE_MOUSE) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> penHovering = true
+                MotionEvent.ACTION_HOVER_EXIT -> {
+                    penHovering = false
+                    penLastNearTime = SystemClock.uptimeMillis()
+                }
+            }
+        }
+        return super.onHoverEvent(event)
+    }
+
+    private fun isPen(toolType: Int) =
+        toolType == MotionEvent.TOOL_TYPE_STYLUS ||
+            toolType == MotionEvent.TOOL_TYPE_ERASER ||
+            toolType == MotionEvent.TOOL_TYPE_MOUSE
+
+    private fun palmLikely() =
+        penHovering || SystemClock.uptimeMillis() - penLastNearTime < PALM_GRACE_MS
+
+    /** Android 13+ marks a pointer as cancelled when it decides the touch was a palm. */
+    private fun wasCanceled(event: MotionEvent) =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            (event.flags and MotionEvent.FLAG_CANCELED) != 0
+
+    // ---- Pen ----
+
+    private fun startStroke(event: MotionEvent, index: Int) {
+        strokePointerId = event.getPointerId(index)
+        // Deliver pen movement as soon as it happens rather than once per screen refresh.
+        requestUnbufferedDispatch(event)
+        pointsSize = 0
+        pendingStroke = null
+        currentColor = penColor
+        currentWidth = penWidth
+        addScreenPoint(event.getX(index), event.getY(index), force = true)
+        invalidate()
+    }
+
+    private fun continueStroke(event: MotionEvent) {
+        val index = event.findPointerIndex(strokePointerId)
+        if (index < 0) return
+        for (h in 0 until event.historySize) {
+            addScreenPoint(event.getHistoricalX(index, h), event.getHistoricalY(index, h))
+        }
+        addScreenPoint(event.getX(index), event.getY(index))
+        invalidate()
+    }
+
+    private fun addScreenPoint(sx: Float, sy: Float, force: Boolean = false) {
+        val wx = viewport.toWorldX(sx)
+        val wy = viewport.toWorldY(sy)
+        if (!force && pointsSize >= 2) {
+            val dx = (wx - points[pointsSize - 2]) * viewport.scale
+            val dy = (wy - points[pointsSize - 1]) * viewport.scale
+            if (hypot(dx, dy) < MIN_POINT_DISTANCE_PX) return
+        }
+        if (pointsSize + 2 > points.size) points = points.copyOf(points.size * 2)
+        points[pointsSize++] = wx
+        points[pointsSize++] = wy
+    }
+
+    private fun finishStroke() {
+        if (pointsSize >= 2) {
+            val stroke = Stroke(points.copyOf(pointsSize), currentColor, currentWidth)
+            pendingStroke = stroke
+            onStrokeFinished(stroke)
+        }
+        strokePointerId = NO_POINTER
+        pointsSize = 0
+        penLastNearTime = SystemClock.uptimeMillis()
+        invalidate()
+    }
+
+    private fun cancelStroke() {
+        if (strokePointerId == NO_POINTER) return
+        strokePointerId = NO_POINTER
+        pointsSize = 0
+        invalidate()
+    }
+
+    // ---- Fingers ----
+
+    private fun stopFingerGesture() {
+        fingerIds.clear()
+        lastSpan = 0f
+    }
+
+    private fun resetGestureBaseline(event: MotionEvent, excludingIndex: Int = -1) {
+        val m = measureFingers(event, excludingIndex) ?: return
+        lastCentroidX = m[0]
+        lastCentroidY = m[1]
+        lastSpan = m[2]
+    }
+
+    private fun updateGesture(event: MotionEvent) {
+        val m = measureFingers(event, -1) ?: return
+        val cx = m[0]
+        val cy = m[1]
+        val span = m[2]
+        var vp = viewport
+        if (span > 0f && lastSpan > 0f) vp = vp.zoomBy(span / lastSpan, lastCentroidX, lastCentroidY)
+        vp = vp.panBy(cx - lastCentroidX, cy - lastCentroidY)
+        viewport = vp
+        lastCentroidX = cx
+        lastCentroidY = cy
+        lastSpan = span
+    }
+
+    private val measureResult = FloatArray(3)
+
+    /** Centroid x, centroid y, and average distance from the centroid (0 for one finger). */
+    private fun measureFingers(event: MotionEvent, excludingIndex: Int): FloatArray? {
+        var sumX = 0f
+        var sumY = 0f
+        var count = 0
+        for (id in fingerIds) {
+            val i = event.findPointerIndex(id)
+            if (i < 0 || i == excludingIndex) continue
+            sumX += event.getX(i)
+            sumY += event.getY(i)
+            count++
+        }
+        if (count == 0) return null
+        val cx = sumX / count
+        val cy = sumY / count
+        var span = 0f
+        if (count >= 2) {
+            for (id in fingerIds) {
+                val i = event.findPointerIndex(id)
+                if (i < 0 || i == excludingIndex) continue
+                span += hypot(event.getX(i) - cx, event.getY(i) - cy)
+            }
+            span /= count
+        }
+        measureResult[0] = cx
+        measureResult[1] = cy
+        measureResult[2] = span
+        return measureResult
+    }
+
+    private fun intersects(a: Bounds, b: Bounds) =
+        a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top
+
+    private companion object {
+        const val NO_POINTER = -1
+        const val MIN_POINT_DISTANCE_PX = 1.5f
+        const val GRID_WORLD_SPACING = 32f
+        const val PALM_GRACE_MS = 400L
+    }
+}

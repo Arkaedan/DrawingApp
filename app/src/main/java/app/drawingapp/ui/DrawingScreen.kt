@@ -1,0 +1,270 @@
+package app.drawingapp.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalIconToggleButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import app.drawingapp.DrawingViewModel
+import app.drawingapp.Palette
+import app.drawingapp.R
+import app.drawingapp.canvas.DrawingView
+import kotlin.math.roundToInt
+
+@Composable
+fun DrawingScreen(vm: DrawingViewModel) {
+    var canvasView by remember { mutableStateOf<DrawingView?>(null) }
+    val density = LocalDensity.current.density
+
+    Box(Modifier.fillMaxSize()) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { context ->
+                DrawingView(context).apply {
+                    restoreViewport(vm.viewport)
+                    onStrokeFinished = vm::addStroke
+                    onViewportChanged = vm::onViewportChanged
+                    canvasView = this
+                }
+            },
+            update = { view ->
+                view.drawing = vm.drawing
+                view.penColor = vm.penColor
+                view.penWidth = vm.penSizeDp * density
+            },
+        )
+
+        Toolbar(
+            vm = vm,
+            onShowWholeDrawing = { canvasView?.showWholeDrawing() },
+            onZoomToActualSize = { canvasView?.zoomToActualSize() },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .safeDrawingPadding()
+                .padding(top = 8.dp),
+        )
+    }
+}
+
+@Composable
+private fun Toolbar(
+    vm: DrawingViewModel,
+    onShowWholeDrawing: () -> Unit,
+    onZoomToActualSize: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(percent = 50),
+        shadowElevation = 6.dp,
+        tonalElevation = 2.dp,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FilledTonalIconToggleButton(checked = true, onCheckedChange = {}) {
+                Icon(painterResource(R.drawable.ic_pen), contentDescription = "Pen")
+            }
+            Separator()
+            ColorButton(color = vm.penColor, onPick = { vm.penColor = it })
+            SizeButton(sizeDp = vm.penSizeDp, color = vm.penColor, onChange = { vm.penSizeDp = it })
+            Separator()
+            IconButton(onClick = vm::undo, enabled = vm.canUndo) {
+                Icon(painterResource(R.drawable.ic_undo), contentDescription = "Undo")
+            }
+            IconButton(onClick = vm::redo, enabled = vm.canRedo) {
+                Icon(painterResource(R.drawable.ic_redo), contentDescription = "Redo")
+            }
+            Separator()
+            ZoomButton(
+                percent = vm.zoomPercent,
+                onShowWholeDrawing = onShowWholeDrawing,
+                onZoomToActualSize = onZoomToActualSize,
+            )
+        }
+    }
+}
+
+@Composable
+private fun Separator() {
+    Box(
+        Modifier
+            .padding(horizontal = 6.dp)
+            .width(1.dp)
+            .height(28.dp)
+            .background(MaterialTheme.colorScheme.outlineVariant),
+    )
+}
+
+@Composable
+private fun ColorButton(color: Int, onPick: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) {
+            Box(
+                Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(Color(color))
+                    .border(1.5.dp, Color(0x40000000), CircleShape)
+                    .semantics { contentDescription = "Colour" },
+            )
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Colour", style = MaterialTheme.typography.titleSmall)
+                Palette.colors.chunked(6).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        row.forEach { swatch ->
+                            Swatch(color = swatch, selected = swatch == color) {
+                                onPick(swatch)
+                                open = false
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Swatch(color: Int, selected: Boolean, onClick: () -> Unit) {
+    val ring = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .border(3.dp, ring, CircleShape)
+            .padding(5.dp)
+            .clip(CircleShape)
+            .background(Color(color))
+            .border(1.dp, Color(0x40000000), CircleShape)
+            .clickable(onClick = onClick),
+    )
+}
+
+@Composable
+private fun SizeButton(sizeDp: Float, color: Int, onChange: (Float) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .semantics { contentDescription = "Brush size" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier
+                        .size(sizeDp.coerceIn(4f, 26f).dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.onSurface),
+                )
+            }
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            Column(
+                modifier = Modifier
+                    .width(320.dp)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Text("Brush size: ${sizeDp.roundToInt()}", style = MaterialTheme.typography.titleSmall)
+                BrushPreview(sizeDp = sizeDp, color = color)
+                Slider(value = sizeDp, onValueChange = onChange, valueRange = MIN_SIZE_DP..MAX_SIZE_DP)
+            }
+        }
+    }
+}
+
+/** A sample squiggle drawn with the current brush, so you can see what you'll get. */
+@Composable
+private fun BrushPreview(sizeDp: Float, color: Int) {
+    val lineColor = if (color == 0xFFFFFFFF.toInt()) Color(0xFFBDBDBD) else Color(color)
+    Canvas(
+        Modifier
+            .fillMaxWidth()
+            .height(80.dp),
+    ) {
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            moveTo(w * 0.08f, h * 0.6f)
+            cubicTo(w * 0.3f, h * 0.05f, w * 0.45f, h * 0.95f, w * 0.65f, h * 0.45f)
+            quadraticTo(w * 0.8f, h * 0.15f, w * 0.92f, h * 0.4f)
+        }
+        drawPath(path, lineColor, style = Stroke(width = sizeDp.dp.toPx(), cap = StrokeCap.Round))
+    }
+}
+
+@Composable
+private fun ZoomButton(percent: Int, onShowWholeDrawing: () -> Unit, onZoomToActualSize: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }) {
+            Text("$percent%", style = MaterialTheme.typography.labelLarge)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                text = { Text("Show whole drawing") },
+                onClick = {
+                    onShowWholeDrawing()
+                    open = false
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Zoom to 100%") },
+                onClick = {
+                    onZoomToActualSize()
+                    open = false
+                },
+            )
+        }
+    }
+}
+
+private const val MIN_SIZE_DP = 1f
+private const val MAX_SIZE_DP = 40f

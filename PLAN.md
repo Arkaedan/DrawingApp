@@ -9,6 +9,7 @@ image tracing, SVG save and PNG export. Simple, intuitive UI comes before advanc
 |---|---|
 | Platform | Native Android app |
 | Line width | Same width for the whole line (no pressure) — chosen size only |
+| Brush size vs zoom | Brush size is fixed on the drawing (size at 100% zoom), so line thickness stays consistent however you zoom while working |
 | Eraser | Two modes with a toggle: **rub out** (removes only what you touch) and **whole line** |
 | Canvas | Infinite canvas, pan and zoom with fingers |
 | Install during development | USB cable from this PC (`adb install`) |
@@ -65,7 +66,7 @@ Each phase ends with something you can try on the tablet.
 
 0. ✅ **Setup.** Project created (AGP 9.4.1, Gradle 9.8.0, Kotlin 2.4.20, compileSdk 37).
    Build and install with `.\scripts\run-on-tablet.ps1`.
-1. **Draw.** S Pen drawing with smooth lines, colour and size pickers, finger pan/zoom on the
+1. ✅ **Draw.** S Pen drawing with smooth lines, colour and size pickers, finger pan/zoom on the
    infinite canvas, undo/redo.
 2. **Erase.** Both eraser modes and the toggle.
 3. **Layers.** Add, delete, rename, reorder, hide/show, opacity, choose the active layer.
