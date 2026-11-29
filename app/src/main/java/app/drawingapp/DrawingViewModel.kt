@@ -1,11 +1,14 @@
 package app.drawingapp
 
+import android.app.Application
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.ViewModel
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
 import app.drawingapp.canvas.Viewport
 import app.drawingapp.model.Drawing
 import app.drawingapp.model.EraseMode
@@ -13,13 +16,156 @@ import app.drawingapp.model.Eraser
 import app.drawingapp.model.History
 import app.drawingapp.model.Stroke
 import app.drawingapp.model.Tool
+import app.drawingapp.storage.DrawingRepository
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-/** Holds the open drawing, tool settings and undo history. Survives screen rotation. */
-class DrawingViewModel : ViewModel() {
+/**
+ * Holds the open drawing, tool settings and undo history, and autosaves.
+ * Survives screen rotation.
+ */
+class DrawingViewModel(app: Application) : AndroidViewModel(app) {
 
-    var drawing by mutableStateOf(Drawing.new())
+    private val repo = DrawingRepository.forApp(app)
+
+    // ------------------------------------------------------------------ The open drawing
+
+    private val drawingState = mutableStateOf(Drawing.new())
+
+    /** The drawing being edited. Every change to it is autosaved shortly afterwards. */
+    var drawing: Drawing
+        get() = drawingState.value
+        private set(value) {
+            if (value === drawingState.value) return
+            drawingState.value = value
+            scheduleSave()
+        }
+
+    /** Id of the open drawing's file, or null when no drawing is open. */
+    var currentId: String? = null
         private set
+
+    var currentName by mutableStateOf("")
+        private set
+
+    var isLoading by mutableStateOf(false)
+        private set
+
+    /** Set when a drawing file couldn't be read. */
+    var loadError by mutableStateOf<String?>(null)
+        private set
+
+    /** Goes up each time a drawing is opened, asking the canvas to show the whole drawing. */
+    var fitRequest by mutableIntStateOf(0)
+        private set
+    private var fitHandled = 0
+
+    /** True once per [fitRequest], so the canvas doesn't re-fit after e.g. a screen rotation. */
+    fun takeFitRequest(): Boolean {
+        if (fitHandled == fitRequest) return false
+        fitHandled = fitRequest
+        return true
+    }
+
+    fun open(id: String) {
+        if (id == currentId) return
+        saveNow() // anything unsaved in the previous drawing
+        currentId = id
+        isLoading = true
+        loadError = null
+        viewModelScope.launch {
+            try {
+                val loaded = repo.load(id)
+                if (loaded != null) {
+                    showDrawing(loaded.title.ifBlank { "Untitled" }, loaded.drawing)
+                } else {
+                    // No file yet (e.g. a new drawing that was never changed): start empty.
+                    showDrawing(repo.nextName(), Drawing.new())
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Couldn't open drawing $id", e)
+                currentId = null
+                loadError = "This drawing couldn't be opened. The file may be damaged."
+            }
+            isLoading = false
+        }
+    }
+
+    /** Starts a new, empty drawing. It's only saved once you change something. */
+    fun createNew(onReady: (id: String) -> Unit) {
+        saveNow()
+        viewModelScope.launch {
+            val id = repo.newId()
+            currentId = id
+            showDrawing(repo.nextName(), Drawing.new())
+            onReady(id)
+        }
+    }
+
+    /** Saves and closes the drawing, then calls [onClosed]. */
+    fun close(onClosed: () -> Unit) {
+        viewModelScope.launch {
+            saveNow()?.join()
+            currentId = null
+            layersPanelOpen = false
+            onClosed()
+        }
+    }
+
+    fun dismissLoadError() {
+        loadError = null
+    }
+
+    private fun showDrawing(name: String, newDrawing: Drawing) {
+        currentName = name
+        drawingState.value = newDrawing // not via the setter: loading isn't a change to save
+        history.clear()
+        beforeGesture = null
+        refreshHistoryState()
+        dirty = false
+        saveTimer?.cancel()
+        fitRequest++
+    }
+
+    // ------------------------------------------------------------------ Autosave
+
+    private var dirty = false
+    private var saveTimer: Job? = null
+    private var lastSave: Job? = null
+
+    private fun scheduleSave() {
+        dirty = true
+        saveTimer?.cancel()
+        saveTimer = viewModelScope.launch {
+            delay(AUTOSAVE_DELAY_MS)
+            saveNow()
+        }
+    }
+
+    /**
+     * Saves now if there are unsaved changes. The save keeps running even if the app is
+     * closing. Returns the save in progress, if any, so callers can wait for it.
+     */
+    fun saveNow(): Job? {
+        saveTimer?.cancel()
+        val id = currentId ?: return lastSave
+        if (!dirty) return lastSave
+        dirty = false
+        val snapshot = drawing
+        val name = currentName
+        lastSave = DrawingRepository.appScope.launch {
+            try {
+                repo.save(id, name, snapshot)
+            } catch (e: Exception) {
+                Log.e(TAG, "Couldn't save drawing $id", e)
+            }
+        }
+        return lastSave
+    }
+
+    // ------------------------------------------------------------------ Tools
 
     var canUndo by mutableStateOf(false)
         private set
@@ -66,7 +212,7 @@ class DrawingViewModel : ViewModel() {
 
     fun eraseEnd() = endGesture()
 
-    // ---- Layers ----
+    // ------------------------------------------------------------------ Layers
 
     var layersPanelOpen by mutableStateOf(false)
 
@@ -102,8 +248,9 @@ class DrawingViewModel : ViewModel() {
         hiddenLayerNotice++
     }
 
-    // ---- Multi-step gestures (eraser swipes, slider drags) undo as one step ----
+    // ------------------------------------------------------------------ Undo
 
+    /** Multi-step gestures (eraser swipes, slider drags) undo as one step. */
     private fun beginGesture() {
         if (beforeGesture == null) beforeGesture = drawing
     }
@@ -142,6 +289,11 @@ class DrawingViewModel : ViewModel() {
     private fun refreshHistoryState() {
         canUndo = history.canUndo
         canRedo = history.canRedo
+    }
+
+    private companion object {
+        const val TAG = "DrawingViewModel"
+        const val AUTOSAVE_DELAY_MS = 1000L
     }
 }
 

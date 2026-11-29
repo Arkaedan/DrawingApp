@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
@@ -26,20 +25,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -133,10 +123,11 @@ fun LayersPanel(vm: DrawingViewModel, modifier: Modifier = Modifier) {
     }
 
     renaming?.let { layer ->
-        RenameDialog(
+        NameDialog(
+            title = "Rename layer",
             initialName = layer.name,
             onDismiss = { renaming = null },
-            onRename = {
+            onConfirm = {
                 vm.renameLayer(layer.id, it)
                 renaming = null
             },
@@ -282,36 +273,8 @@ private fun LayerThumbnail(layer: Layer, bounds: Bounds?, modifier: Modifier = M
             native.scale(scale, scale)
             native.translate(-bounds.centerX, -bounds.centerY)
             // Keep lines at least ~1 pixel wide so they don't vanish at thumbnail size.
-            StrokeRenderer.drawStrokes(native, layer.strokes, minWidth = 1.2f / scale)
+            StrokeRenderer.Main.drawStrokes(native, layer.strokes, minWidth = 1.2f / scale)
             native.restore()
         }
     }
-}
-
-@Composable
-private fun RenameDialog(initialName: String, onDismiss: () -> Unit, onRename: (String) -> Unit) {
-    // Start with the old name selected and the keyboard open, so you can just type the new name.
-    var name by remember { mutableStateOf(TextFieldValue(initialName, TextRange(0, initialName.length))) }
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Rename layer") },
-        text = {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { if (name.text.isNotBlank()) onRename(name.text) }),
-                modifier = Modifier.focusRequester(focus),
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = { onRename(name.text) }, enabled = name.text.isNotBlank()) { Text("Rename") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        },
-    )
 }

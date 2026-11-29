@@ -27,7 +27,11 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.activity.compose.BackHandler
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.getValue
@@ -56,9 +60,17 @@ import app.drawingapp.model.Tool
 import kotlin.math.roundToInt
 
 @Composable
-fun DrawingScreen(vm: DrawingViewModel) {
+fun DrawingScreen(vm: DrawingViewModel, drawingId: String, onClose: () -> Unit) {
     var canvasView by remember { mutableStateOf<DrawingView?>(null) }
     val density = LocalDensity.current.density
+
+    LaunchedEffect(drawingId) { vm.open(drawingId) }
+    // When a drawing opens, zoom so all of it is in view.
+    LaunchedEffect(vm.fitRequest) {
+        if (vm.takeFitRequest()) canvasView?.showWholeDrawing()
+    }
+    // The system Back gesture saves and goes back to the gallery.
+    BackHandler(onBack = onClose)
 
     Box(Modifier.fillMaxSize()) {
         AndroidView(
@@ -86,6 +98,7 @@ fun DrawingScreen(vm: DrawingViewModel) {
 
         Toolbar(
             vm = vm,
+            onClose = onClose,
             onShowWholeDrawing = { canvasView?.showWholeDrawing() },
             onZoomToActualSize = { canvasView?.zoomToActualSize() },
             // Pinned to the left so the tool buttons never move when the toolbar changes width.
@@ -119,6 +132,33 @@ fun DrawingScreen(vm: DrawingViewModel) {
                 .safeDrawingPadding()
                 .padding(bottom = 24.dp),
         )
+
+        // While a drawing loads, show a spinner and keep the pen from drawing on the old one.
+        if (vm.isLoading) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.White)
+                    .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } },
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator()
+            }
+        }
+
+        vm.loadError?.let { message ->
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text("Couldn't open drawing") },
+                text = { Text(message) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        vm.dismissLoadError()
+                        onClose()
+                    }) { Text("Back to my drawings") }
+                },
+            )
+        }
     }
 }
 
@@ -151,6 +191,7 @@ private fun HiddenLayerNotice(trigger: Int, layerName: String, modifier: Modifie
 @Composable
 private fun Toolbar(
     vm: DrawingViewModel,
+    onClose: () -> Unit,
     onShowWholeDrawing: () -> Unit,
     onZoomToActualSize: () -> Unit,
     modifier: Modifier = Modifier,
@@ -165,6 +206,10 @@ private fun Toolbar(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            IconButton(onClick = onClose) {
+                Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = "Back to my drawings")
+            }
+            Separator()
             ToolButton(
                 selected = vm.tool == Tool.Pen,
                 icon = R.drawable.ic_pen,

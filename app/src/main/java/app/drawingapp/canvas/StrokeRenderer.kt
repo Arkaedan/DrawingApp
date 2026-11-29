@@ -9,9 +9,15 @@ import java.util.WeakHashMap
 
 /**
  * Draws strokes onto an Android canvas (already transformed to world coordinates).
- * Shared by the main canvas and the layer thumbnails. Main thread only.
+ * An instance isn't thread-safe: use [Main] on the main thread (canvas and thumbnails),
+ * and a separate instance for background work such as saving thumbnails.
  */
-object StrokeRenderer {
+class StrokeRenderer {
+    companion object {
+        /** The instance for main-thread drawing. */
+        val Main = StrokeRenderer()
+    }
+
     private val pathCache = WeakHashMap<Stroke, Path>()
 
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

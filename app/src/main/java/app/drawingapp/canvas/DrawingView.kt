@@ -142,11 +142,26 @@ class DrawingView(context: Context) : View(context) {
 
     /** Zoom so the whole drawing is visible (or back to the start if it's empty). */
     fun showWholeDrawing() {
+        if (width == 0 || height == 0) {
+            // Not laid out yet: do it as soon as the view knows its size.
+            fitWhenSized = true
+            return
+        }
         val content = drawing.contentBounds()
-        viewport = if (content == null || width == 0) {
+        viewport = if (content == null) {
             Viewport()
         } else {
             Viewport.fit(content, width.toFloat(), height.toFloat(), padding = 48f * density)
+        }
+    }
+
+    private var fitWhenSized = false
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (fitWhenSized && w > 0 && h > 0) {
+            fitWhenSized = false
+            showWholeDrawing()
         }
     }
 
@@ -179,11 +194,11 @@ class DrawingView(context: Context) : View(context) {
 
             val translucent = layer.opacity < 1f
             if (translucent) canvas.saveLayerAlpha(null, (layer.opacity * 255).toInt())
-            StrokeRenderer.drawStrokes(canvas, layer.strokes, visible)
+            StrokeRenderer.Main.drawStrokes(canvas, layer.strokes, visible)
             if (isActive) {
-                pendingStroke?.let { StrokeRenderer.drawStroke(canvas, it) }
+                pendingStroke?.let { StrokeRenderer.Main.drawStroke(canvas, it) }
                 if (drawingLive) {
-                    StrokeRenderer.drawLive(canvas, points, pointsSize, currentColor, currentWidth, currentPath)
+                    StrokeRenderer.Main.drawLive(canvas, points, pointsSize, currentColor, currentWidth, currentPath)
                 }
             }
             if (translucent) canvas.restore()
