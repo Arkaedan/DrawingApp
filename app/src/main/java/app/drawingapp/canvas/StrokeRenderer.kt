@@ -4,6 +4,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import app.drawingapp.model.Bounds
+import app.drawingapp.model.Drawing
 import app.drawingapp.model.Stroke
 import java.util.WeakHashMap
 
@@ -49,6 +50,17 @@ class StrokeRenderer {
         strokePaint.color = stroke.color
         strokePaint.strokeWidth = width
         canvas.drawPath(path, strokePaint)
+    }
+
+    /** Draws all visible layers in order, each with its opacity. */
+    fun drawLayers(canvas: Canvas, drawing: Drawing, minWidth: Float = 0f) {
+        for (layer in drawing.layers) {
+            if (!layer.visible || layer.strokes.isEmpty()) continue
+            val translucent = layer.opacity < 1f
+            if (translucent) canvas.saveLayerAlpha(null, (layer.opacity * 255).toInt())
+            drawStrokes(canvas, layer.strokes, minWidth = minWidth)
+            if (translucent) canvas.restore()
+        }
     }
 
     /** Draws an unfinished line straight from its points (not cached, since it changes every frame). */

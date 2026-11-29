@@ -28,18 +28,26 @@ object SvgFormat {
     // ------------------------------------------------------------------ Writing
 
     /**
+     * The area a saved or exported file covers: everything drawn plus a small margin.
+     * PNG export uses the same area, so SVG and PNG exports line up exactly.
+     */
+    fun pageBounds(drawing: Drawing, includeHidden: Boolean): Bounds =
+        drawing.contentBounds(includeHidden = includeHidden)?.inflate(MARGIN) ?: Bounds(0f, 0f, 100f, 100f)
+
+    /**
      * @param includeHidden write hidden layers too (hidden in the SVG with display:none).
      * @param includeAppData write the app's extra data (exact points, active layer).
+     * @param background an ARGB colour to fill the page with, or null for transparent.
      */
     fun write(
         drawing: Drawing,
         title: String,
         includeHidden: Boolean = true,
         includeAppData: Boolean = true,
+        background: Int? = null,
     ): String {
         val layers = drawing.layers.filter { includeHidden || it.visible }
-        val content = drawing.contentBounds(includeHidden = includeHidden)?.inflate(MARGIN)
-            ?: Bounds(0f, 0f, 100f, 100f)
+        val content = pageBounds(drawing, includeHidden)
 
         val sb = StringBuilder(4096)
         sb.append("""<?xml version="1.0" encoding="UTF-8"?>""").append('\n')
@@ -51,6 +59,11 @@ object SvgFormat {
         sb.append(" viewBox=\"").num(content.left).append(' ').num(content.top).append(' ')
             .num(content.width).append(' ').num(content.height).append("\">\n")
         sb.append("  <title>").append(escape(title)).append("</title>\n")
+        if (background != null) {
+            sb.append("  <rect x=\"").num(content.left).append("\" y=\"").num(content.top)
+                .append("\" width=\"").num(content.width).append("\" height=\"").num(content.height)
+                .append("\" fill=\"").append(hexColor(background)).append("\"/>\n")
+        }
 
         for ((index, layer) in layers.withIndex()) {
             sb.append("  <g id=\"layer").append(index + 1).append('"')

@@ -27,14 +27,7 @@ object ThumbnailRenderer {
         canvas.translate(-bounds.centerX, -bounds.centerY)
 
         // A private renderer: this may run on a background thread.
-        val renderer = StrokeRenderer()
-        for (layer in drawing.layers) {
-            if (!layer.visible || layer.strokes.isEmpty()) continue
-            val translucent = layer.opacity < 1f
-            if (translucent) canvas.saveLayerAlpha(null, (layer.opacity * 255).toInt())
-            renderer.drawStrokes(canvas, layer.strokes, minWidth = 1f / scale)
-            if (translucent) canvas.restore()
-        }
+        StrokeRenderer().drawLayers(canvas, drawing, minWidth = 1f / scale)
         return bitmap
     }
 }

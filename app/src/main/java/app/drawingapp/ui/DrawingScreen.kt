@@ -31,6 +31,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.delay
@@ -62,6 +63,7 @@ import kotlin.math.roundToInt
 @Composable
 fun DrawingScreen(vm: DrawingViewModel, drawingId: String, onClose: () -> Unit) {
     var canvasView by remember { mutableStateOf<DrawingView?>(null) }
+    var exportOpen by rememberSaveable { mutableStateOf(false) }
     val density = LocalDensity.current.density
 
     LaunchedEffect(drawingId) { vm.open(drawingId) }
@@ -117,11 +119,22 @@ fun DrawingScreen(vm: DrawingViewModel, drawingId: String, onClose: () -> Unit) 
                 .safeDrawingPadding()
                 .padding(end = 16.dp, top = 12.dp),
         ) {
-            LayersButton(
-                activeLayerName = vm.drawing.activeLayer.name,
-                onClick = { vm.layersPanelOpen = !vm.layersPanelOpen },
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ExportButton(onClick = { exportOpen = true })
+                LayersButton(
+                    activeLayerName = vm.drawing.activeLayer.name,
+                    onClick = { vm.layersPanelOpen = !vm.layersPanelOpen },
+                )
+            }
             if (vm.layersPanelOpen) LayersPanel(vm)
+        }
+
+        if (exportOpen) {
+            ExportDialog(
+                drawing = vm.drawing,
+                drawingName = vm.currentName,
+                onDismiss = { exportOpen = false },
+            )
         }
 
         HiddenLayerNotice(
