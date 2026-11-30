@@ -5,9 +5,14 @@ import app.drawingapp.model.Drawing
 import app.drawingapp.model.Layer
 import app.drawingapp.model.LayerImage
 import java.util.Base64
+import app.drawingapp.model.LayerKind
 import app.drawingapp.model.LayerSplitter
 import app.drawingapp.model.Stroke
 import app.drawingapp.model.StyledStroke
+import app.drawingapp.model.TextFont
+import app.drawingapp.model.TextItem
+import app.drawingapp.model.TextLayout
+import app.drawingapp.model.TextStyle
 import org.w3c.dom.Element
 import java.io.InputStream
 import javax.xml.parsers.DocumentBuilderFactory
@@ -85,10 +90,12 @@ object SvgFormat {
             if (layer.opacity < 1f) sb.append(" opacity=\"").num(layer.opacity, 3).append('"')
             if (!layer.visible) sb.append(" style=\"display:none\"")
             if (includeAppData && layer.id == drawing.activeLayerId) sb.append(" da:active=\"true\"")
-            if (!layer.isPicture) writeLineStyle(sb, layer)
+            if (layer.isLines) writeLineStyle(sb, layer)
+            if (layer.isText) writeTextStyle(sb, layer, includeAppData)
             sb.append(">\n")
             layer.image?.let { writeImage(sb, it) }
             for (stroke in layer.strokes) writeStroke(sb, stroke, includeAppData)
+            for (item in layer.texts) writeText(sb, item, layer.textStyle, includeAppData)
             sb.append("  </g>\n")
         }
         sb.append("</svg>\n")
@@ -111,6 +118,34 @@ object SvgFormat {
         if (alpha < 255) sb.append(" stroke-opacity=\"").num(alpha / 255f, 3).append('"')
         sb.append(" stroke-width=\"").num(layer.lineWidth).append('"')
         sb.append(" stroke-linecap=\"round\" stroke-linejoin=\"round\"")
+    }
+
+    /** The layer's text style on its `<g>`, inherited by every `<text>` inside. */
+    private fun writeTextStyle(sb: StringBuilder, layer: Layer, includeAppData: Boolean) {
+        if (includeAppData) sb.append(" da:kind=\"text\"")
+        sb.append(" fill=\"").append(hexColor(layer.color)).append('"')
+        val alpha = (layer.color ushr 24) and 0xFF
+        if (alpha < 255) sb.append(" fill-opacity=\"").num(alpha / 255f, 3).append('"')
+        val style = layer.textStyle
+        sb.append(" font-family=\"").append(escape(style.font.svgFamily)).append('"')
+        sb.append(" font-size=\"").num(style.size).append('"')
+        if (style.bold) sb.append(" font-weight=\"bold\"")
+    }
+
+    /**
+     * A piece of text: one `<tspan>` per line, each placed on its baseline, so it looks the same
+     * in other programs (as far as they have the font) and stays editable there.
+     */
+    private fun writeText(sb: StringBuilder, item: TextItem, style: TextStyle, includeAppData: Boolean) {
+        sb.append("    <text x=\"").num(item.x).append("\" y=\"").num(TextLayout.baseline(item, style, 0))
+            .append("\" xml:space=\"preserve\"")
+        if (includeAppData) sb.append(" da:top=\"").num(item.y).append('"')
+        sb.append('>')
+        for ((index, line) in item.lines.withIndex()) {
+            sb.append("<tspan x=\"").num(item.x).append("\" y=\"").num(TextLayout.baseline(item, style, index))
+                .append("\">").append(escape(line)).append("</tspan>")
+        }
+        sb.append("</text>\n")
     }
 
     private fun writeStroke(sb: StringBuilder, stroke: Stroke, includeAppData: Boolean) {
@@ -169,6 +204,14 @@ object SvgFormat {
                     val name = el.getAttributeNS(NS_INKSCAPE, "label").ifEmpty { "Layer ${layers.size + 1}" }
                     val visible = !el.getAttribute("style").replace(" ", "").contains("display:none")
                     val opacity = el.getAttribute("opacity").toFloatOrNull()?.coerceIn(0f, 1f) ?: 1f
+                    val isText = el.getAttributeNS(NS_APP, "kind") == "text" ||
+                        el.childElements().any { it.localName == "text" }
+                    if (isText) {
+                        val layer = readTextLayer(el, name, visible, opacity)
+                        if (el.getAttributeNS(NS_APP, "active") == "true") activeId = layer.id
+                        layers += layer
+                        continue
+                    }
                     val layerStyle = readLineStyle(el, inherited = null)
                     val lines = el.childElements()
                         .filter { it.localName == "path" }
@@ -202,6 +245,33 @@ object SvgFormat {
         val width = num("width") ?: return null
         val height = num("height") ?: return null
         return LayerImage(bytes, match.groupValues[1], num("x") ?: 0f, num("y") ?: 0f, width, height)
+    }
+
+    /** A Text layer: style from the `<g>`, one [TextItem] per `<text>` (one line per `<tspan>`). */
+    private fun readTextLayer(el: Element, name: String, visible: Boolean, opacity: Float): Layer {
+        val rgb = parseHexColor(el.getAttribute("fill")) ?: Layer.DEFAULT_COLOR
+        val alpha = el.getAttribute("fill-opacity").toFloatOrNull()
+            ?.let { (it.coerceIn(0f, 1f) * 255).roundToInt() } ?: (rgb ushr 24)
+        val weight = el.getAttribute("font-weight")
+        val style = TextStyle(
+            font = TextFont.fromSvgFamily(el.getAttribute("font-family")),
+            size = el.getAttribute("font-size").removeSuffix("px").toFloatOrNull()?.takeIf { it > 0f } ?: TextStyle.DEFAULT_SIZE,
+            bold = weight == "bold" || (weight.toIntOrNull() ?: 400) >= 600,
+        )
+        val ascent = TextLayout.measurer.metrics(style).ascent
+        val texts = el.childElements().filter { it.localName == "text" }.mapNotNull { t ->
+            val spans = t.childElements().filter { it.localName == "tspan" }.toList()
+            val content = if (spans.isEmpty()) t.textContent else spans.joinToString("\n") { it.textContent }
+            if (content.isBlank()) return@mapNotNull null
+            val x = t.getAttribute("x").trim().split(' ', ',').first().toFloatOrNull() ?: 0f
+            val baseline = t.getAttribute("y").trim().split(' ', ',').first().toFloatOrNull() ?: ascent
+            val top = t.getAttributeNS(NS_APP, "top").toFloatOrNull() ?: (baseline - ascent)
+            TextItem(content, x, top)
+        }.toList()
+        return Layer(
+            name = name, visible = visible, opacity = opacity, kind = LayerKind.Text,
+            color = (alpha shl 24) or (rgb and 0x00FFFFFF), textStyle = style, texts = texts,
+        )
     }
 
     private class LineStyle(val color: Int, val width: Float)

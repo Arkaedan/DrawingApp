@@ -5,7 +5,7 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.sqrt
 
-enum class Tool { Pen, Eraser }
+enum class Tool { Pen, Eraser, Text }
 
 enum class EraseMode {
     /** Removes only the parts of lines the eraser passes over. */
@@ -31,7 +31,9 @@ object Eraser {
         mode: EraseMode,
     ): Drawing {
         val layer = drawing.layers.firstOrNull { it.id == layerId } ?: return drawing
-        if (!layer.visible || layer.strokes.isEmpty()) return drawing
+        if (!layer.visible) return drawing
+        if (layer.isText) return eraseText(drawing, layer, x0, y0, x1, y1, radius)
+        if (layer.strokes.isEmpty()) return drawing
 
         // Move the eraser along the path in small steps so fast movements don't skip lines.
         val length = hypot(x1 - x0, y1 - y0)
@@ -74,6 +76,35 @@ object Eraser {
         }
         if (!changed) return drawing
         return drawing.copy(layers = drawing.layers.map { if (it.id == layerId) it.copy(strokes = strokes) else it })
+    }
+
+    /**
+     * Text can't be cut in half, so in either mode the eraser removes any whole piece of text
+     * its path (from (x0, y0) to (x1, y1), [radius] wide) touches.
+     */
+    private fun eraseText(
+        drawing: Drawing,
+        layer: Layer,
+        x0: Float, y0: Float,
+        x1: Float, y1: Float,
+        radius: Float,
+    ): Drawing {
+        val remaining = layer.texts.filterNot { item ->
+            val b = layer.textBounds(item)
+            // The closest point of the box to the eraser's path, checked at each end and along it.
+            val length = hypot(x1 - x0, y1 - y0)
+            val steps = max(1, ceil(length / max(radius / 2f, 0.01f)).toInt())
+            (0..steps).any { k ->
+                val t = k.toFloat() / steps
+                val cx = x0 + (x1 - x0) * t
+                val cy = y0 + (y1 - y0) * t
+                val nx = cx.coerceIn(b.left, b.right)
+                val ny = cy.coerceIn(b.top, b.bottom)
+                dist2(nx, ny, cx, cy) < radius * radius
+            }
+        }
+        if (remaining.size == layer.texts.size) return drawing
+        return drawing.copy(layers = drawing.layers.map { if (it.id == layer.id) it.copy(texts = remaining) else it })
     }
 
     /** True if any part of the stroke's centre line is closer than [reach] to (cx, cy). */

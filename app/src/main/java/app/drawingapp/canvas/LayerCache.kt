@@ -27,6 +27,7 @@ class LayerCache {
     private var below: Bitmap? = null
     private var above: Bitmap? = null
     private var cachedDrawing: Drawing? = null
+    private var hiddenTextId: Long? = null
 
     /** The pan/zoom the pictures were drawn at, or null if there's nothing cached. */
     var viewport: Viewport? = null
@@ -35,8 +36,11 @@ class LayerCache {
     private val renderer = StrokeRenderer()
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
-    /** Brings the pictures up to date for this drawing, view and size. */
-    fun update(drawing: Drawing, vp: Viewport, width: Int, height: Int) {
+    /**
+     * Brings the pictures up to date for this drawing, view and size.
+     * [hiddenText] is a piece of text to leave out (it's being edited on top).
+     */
+    fun update(drawing: Drawing, vp: Viewport, width: Int, height: Int, hiddenText: Long? = null) {
         if (width <= 0 || height <= 0) return
         var full = false
         if (below?.width != width || below?.height != height) {
@@ -46,9 +50,10 @@ class LayerCache {
         }
         val previous = cachedDrawing
         val change = when {
-            full || previous == null || viewport != vp -> DrawingChange.Everything
+            full || previous == null || viewport != vp || hiddenText != hiddenTextId -> DrawingChange.Everything
             else -> DrawingDiff.compare(previous, drawing)
         }
+        hiddenTextId = hiddenText
         when (change) {
             DrawingChange.None -> Unit
             DrawingChange.Everything -> renderAll(drawing, vp)
@@ -130,10 +135,10 @@ class LayerCache {
                 renderer.drawPicture(canvas, image, layer.opacity)
                 continue
             }
-            if (layer.strokes.isEmpty()) continue
+            if (layer.isEmpty) continue
             val translucent = layer.opacity < 1f
             if (translucent) canvas.saveLayerAlpha(null, (layer.opacity * 255).toInt())
-            renderer.drawStrokes(canvas, layer, visible)
+            renderer.drawContent(canvas, layer, visible, hiddenTextId = hiddenTextId)
             if (translucent) canvas.restore()
         }
     }

@@ -88,11 +88,7 @@ fun LayersPanel(vm: DrawingViewModel, modifier: Modifier = Modifier) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("Layers", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                TextButton(onClick = vm::addLayer) {
-                    Icon(painterResource(R.drawable.ic_add), contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Add layer")
-                }
+                AddLayerButton(onAddLines = vm::addLayer, onAddText = vm::addTextLayer)
                 IconButton(onClick = { vm.layersPanelOpen = false }) {
                     Icon(painterResource(R.drawable.ic_close), contentDescription = "Close layers")
                 }
@@ -199,6 +195,8 @@ private fun LayerRow(
                 val status = when {
                     !layer.visible -> "Hidden"
                     layer.isPicture -> "Picture (for tracing)"
+                    layer.isText && active -> "Text · writing on this layer"
+                    layer.isText -> "Text"
                     active -> "Drawing on this layer"
                     else -> null
                 }
@@ -251,6 +249,37 @@ private fun LayerRow(
     }
 }
 
+/** "Add layer", asking which kind: lines to draw, or text. */
+@Composable
+private fun AddLayerButton(onAddLines: () -> Unit, onAddText: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }) {
+            Icon(painterResource(R.drawable.ic_add), contentDescription = null)
+            Spacer(Modifier.width(4.dp))
+            Text("Add layer")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                text = { Text("Drawing layer") },
+                leadingIcon = { Icon(painterResource(R.drawable.ic_pen), contentDescription = null) },
+                onClick = {
+                    open = false
+                    onAddLines()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Text layer") },
+                leadingIcon = { Icon(painterResource(R.drawable.ic_text), contentDescription = null) },
+                onClick = {
+                    open = false
+                    onAddText()
+                },
+            )
+        }
+    }
+}
+
 @Composable
 private fun LayerMenu(
     isPicture: Boolean,
@@ -288,7 +317,7 @@ private fun LayerMenu(
 @Composable
 private fun LayerThumbnail(layer: Layer, bounds: Bounds?, modifier: Modifier = Modifier) {
     Canvas(modifier.background(Color.White)) {
-        if (bounds == null || (layer.strokes.isEmpty() && layer.image == null)) return@Canvas
+        if (bounds == null || layer.isEmpty) return@Canvas
         val scale = min(size.width / bounds.width.coerceAtLeast(1f), size.height / bounds.height.coerceAtLeast(1f)) * 0.9f
         drawIntoCanvas { canvas ->
             val native = canvas.nativeCanvas
@@ -298,7 +327,7 @@ private fun LayerThumbnail(layer: Layer, bounds: Bounds?, modifier: Modifier = M
             native.translate(-bounds.centerX, -bounds.centerY)
             layer.image?.let { StrokeRenderer.Main.drawPicture(native, it, opacity = 1f) }
             // Keep lines at least ~1 pixel wide so they don't vanish at thumbnail size.
-            StrokeRenderer.Main.drawStrokes(native, layer, minWidth = 1.2f / scale)
+            StrokeRenderer.Main.drawContent(native, layer, minWidth = 1.2f / scale)
             native.restore()
         }
     }

@@ -29,11 +29,17 @@ object DrawingDiff {
             val b = new.layers[i]
             if (a === b) continue
             if (a.id != b.id || a.visible != b.visible || a.opacity != b.opacity || a.image !== b.image ||
-                a.color != b.color || a.lineWidth != b.lineWidth
+                a.color != b.color || a.lineWidth != b.lineWidth || a.textStyle != b.textStyle
             ) {
                 return DrawingChange.Everything
             }
-            if (a.strokes === b.strokes || !b.visible) continue // e.g. only renamed, or hidden
+            if (!b.visible) continue
+            if (a.texts !== b.texts) {
+                // Text changes are rare and small: redraw where the layer's text was and is now.
+                val area = listOfNotNull(a.contentBounds(), b.contentBounds()).reduceOrNull { x, y -> x.union(y) }
+                area?.inflate(1f)?.let { dirty = dirty?.union(it) ?: it }
+            }
+            if (a.strokes === b.strokes) continue // e.g. only renamed
 
             val before = identitySet(a.strokes)
             val after = identitySet(b.strokes)

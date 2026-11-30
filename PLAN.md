@@ -86,8 +86,7 @@ Each phase ends with something you can try on the tablet.
    - Still to do from your own testing: anything that feels awkward with the real pen.
 
 8. ✅ **Layer types & layer styles.** Style belongs to the layer, not to each line.
-   *Done for Lines and Picture layers. The + kind chooser and the Text/Shapes kinds arrive with
-   their tools in phases 9 and 10.*
+   *Done for Lines and Picture layers; Text layers came in phase 9, Shapes come with phase 10.*
    - Four kinds of layer: **Lines**, **Text**, **Shapes** (fills) and **Picture** (as now).
    - Each layer has **one colour**. Lines layers also have one line thickness; Text layers one
      font, size and weight (regular/bold).
@@ -110,8 +109,13 @@ Each phase ends with something you can try on the tablet.
      top can change.
    - Saved in the SVG with the style on the layer group, so it's tidy in Inkscape too.
    - Changing a layer's style is one undo step (a slider drag counts as one).
-9. **Text.** A new **Text** tool, working on Text layers.
+9. ✅ **Text.** A new **Text** tool, working on Text layers.
+   *Done. Layers → Add layer now asks "Drawing layer" or "Text layer". Choosing a text layer
+   switches to the Text tool, choosing a drawing layer switches back to the pen. Fonts are the
+   ones built into Android: Roboto, Noto Serif, Coming Soon (handwriting), Droid Sans Mono.*
    - Tap where you want it, type with the on-screen keyboard (Enter for a new line), tap Done.
+     The text is typed right on the canvas in its real font and size; the view scrolls so the
+     keyboard doesn't cover it.
    - Layer style: four fonts — plain (sans-serif), serif, handwriting-style and monospace —
      plus size, regular/bold and colour. Every piece of text on the layer uses it.
    - Tap existing text with the Text tool to edit the words; drag it with the pen to move it.

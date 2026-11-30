@@ -85,8 +85,14 @@ fun DrawingScreen(vm: DrawingViewModel, drawingId: String, onClose: () -> Unit) 
     LaunchedEffect(vm.fitRequest) {
         if (vm.takeFitRequest()) canvasView?.showWholeDrawing()
     }
-    // The system Back gesture saves and goes back to the gallery.
+    // The system Back gesture saves and goes back to the gallery (or first finishes typing text).
     BackHandler(onBack = onClose)
+    BackHandler(enabled = vm.textEditing != null, onBack = vm::finishEditingText)
+    // Keep text being typed clear of the on-screen keyboard.
+    LaunchedEffect(vm.textEditing) {
+        val editing = vm.textEditing ?: return@LaunchedEffect
+        canvasView?.keepAboveKeyboard(editing.y + vm.editingStyle.size * 1.5f)
+    }
 
     Box(Modifier.fillMaxSize()) {
         AndroidView(
@@ -103,6 +109,9 @@ fun DrawingScreen(vm: DrawingViewModel, drawingId: String, onClose: () -> Unit) 
                     onPictureAdjust = vm::pictureAdjust
                     onPictureAdjustEnd = vm::pictureAdjustEnd
                     onViewportChanged = vm::onViewportChanged
+                    onTextPress = vm::textPress
+                    onTextDrag = vm::textDrag
+                    onTextRelease = vm::textRelease
                     canvasView = this
                 }
             },
@@ -113,8 +122,11 @@ fun DrawingScreen(vm: DrawingViewModel, drawingId: String, onClose: () -> Unit) 
                 view.penWidth = vm.lineWidth
                 view.tool = vm.tool
                 view.eraserSizePx = vm.eraserSizeDp * density
+                view.editingTextId = vm.textEditing?.itemId
             },
         )
+
+        TextEditorOverlay(vm)
 
         Toolbar(
             vm = vm,
@@ -163,6 +175,19 @@ fun DrawingScreen(vm: DrawingViewModel, drawingId: String, onClose: () -> Unit) 
                 .safeDrawingPadding()
                 .padding(bottom = 24.dp),
         )
+
+        vm.textEditing?.let { editing ->
+            TextEditBar(
+                isNew = editing.itemId == null,
+                onDelete = vm::deleteEditingText,
+                onDone = vm::finishEditingText,
+                // Below the toolbar, where the on-screen keyboard can't cover it.
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .safeDrawingPadding()
+                    .padding(top = 84.dp),
+            )
+        }
 
         if (vm.adjustingPictureId != null) {
             AdjustPictureBar(
@@ -320,30 +345,51 @@ private fun Toolbar(
                 selected = vm.tool == Tool.Pen,
                 icon = R.drawable.ic_pen,
                 description = "Pen",
-                onClick = { vm.tool = Tool.Pen },
+                onClick = { vm.selectTool(Tool.Pen) },
             )
             ToolButton(
                 selected = vm.tool == Tool.Eraser,
                 icon = R.drawable.ic_eraser,
                 description = "Eraser",
-                onClick = { vm.tool = Tool.Eraser },
+                onClick = { vm.selectTool(Tool.Eraser) },
+            )
+            ToolButton(
+                selected = vm.tool == Tool.Text,
+                icon = R.drawable.ic_text,
+                description = "Text",
+                onClick = { vm.selectTool(Tool.Text) },
             )
             if (vm.tool == Tool.Eraser) {
                 EraseModeButton(mode = vm.eraseMode, onPick = { vm.eraseMode = it })
             }
             Separator()
+            val active = vm.drawing.activeLayer
             ColorButton(
-                color = vm.lineColor,
+                color = vm.currentColor,
                 recentColors = vm.recentColors,
                 onPick = vm::pickColor,
                 onCustomColor = vm::pickCustomColor,
-                note = if (vm.drawing.activeLayer.isPicture) {
-                    "For your next line, which goes on a new layer above the picture"
-                } else {
-                    "Changes every line on this layer"
+                note = when {
+                    vm.stylingText && active.isText -> "Changes all text on this layer"
+                    vm.stylingText -> "For your next text, which goes on a new text layer"
+                    active.isLines -> "Changes every line on this layer"
+                    else -> "For your next line, which goes on a new layer"
                 },
             )
-            if (vm.tool == Tool.Eraser) {
+            if (vm.tool == Tool.Text) {
+                val style = vm.textStyle
+                val note = if (active.isText) "Changes all text on this layer" else "For your next text"
+                FontButton(font = style.font, bold = style.bold, note = note, onPickFont = vm::pickFont, onBold = vm::setBold)
+                SizeButton(
+                    title = "Text size",
+                    note = note,
+                    sizeDp = vm.textSizeDisplayDp,
+                    range = MIN_TEXT_DP..MAX_TEXT_DP,
+                    onChange = vm::previewTextSize,
+                    onChangeFinished = vm::commitTextSize,
+                    preview = { TextSizePreview(style.font, style.bold, vm.textSizeDisplayDp, vm.currentColor) },
+                )
+            } else if (vm.tool == Tool.Eraser) {
                 SizeButton(
                     title = "Eraser size",
                     sizeDp = vm.eraserSizeDp,
@@ -672,5 +718,7 @@ private fun ZoomButton(percent: Int, onShowWholeDrawing: () -> Unit, onZoomToAct
 
 private const val MIN_SIZE_DP = 1f
 private const val MAX_SIZE_DP = 40f
+private const val MIN_TEXT_DP = 8f
+private const val MAX_TEXT_DP = 160f
 private const val MIN_ERASER_DP = 8f
 private const val MAX_ERASER_DP = 120f

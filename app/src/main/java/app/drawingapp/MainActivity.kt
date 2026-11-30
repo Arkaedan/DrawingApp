@@ -12,6 +12,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import app.drawingapp.canvas.TextFonts
+import app.drawingapp.model.TextLayout
 import app.drawingapp.ui.DrawingScreen
 import app.drawingapp.ui.GalleryScreen
 
@@ -20,6 +22,8 @@ class MainActivity : ComponentActivity() {
     private val galleryViewModel: GalleryViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Text is measured with the real fonts (before anything opens a drawing).
+        TextLayout.measurer = TextFonts.Measurer
         super.onCreate(savedInstanceState)
         // The app's backgrounds are light, so always use dark status/navigation bar icons,
         // even when the tablet is in dark mode.

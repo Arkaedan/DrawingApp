@@ -20,6 +20,10 @@ import app.drawingapp.model.EraseMode
 import app.drawingapp.model.Eraser
 import app.drawingapp.model.History
 import app.drawingapp.model.Stroke
+import app.drawingapp.model.TextFont
+import app.drawingapp.model.TextItem
+import app.drawingapp.model.TextLayout
+import app.drawingapp.model.TextStyle
 import app.drawingapp.model.Tool
 import app.drawingapp.storage.DrawingRepository
 import kotlinx.coroutines.Job
@@ -112,6 +116,7 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Saves and closes the drawing, then calls [onClosed]. */
     fun close(onClosed: () -> Unit) {
+        finishEditingText()
         viewModelScope.launch {
             saveNow()?.join()
             currentId = null
@@ -129,6 +134,8 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
         currentName = name
         drawingState.value = newDrawing // not via the setter: loading isn't a change to save
         rememberActiveStyle()
+        textEditing = null
+        grabbedText = null
         history.clear()
         beforeGesture = null
         refreshHistoryState()
@@ -186,34 +193,68 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
     private val density = app.resources.displayMetrics.density
 
     /**
-     * The last line style used: the style of the most recent drawing layer you were on.
-     * New layers start with it, and a line drawn over a picture gets a new layer in it.
-     * [penSizeDp] is the thickness in dp at 100% zoom (fixed on the drawing, whatever the zoom).
+     * The last styles used: the style of the most recent Lines / Text layer you were on.
+     * New layers start with them, e.g. a line drawn over a picture gets a new layer in the line style.
+     * Sizes are in dp at 100% zoom (fixed on the drawing, whatever the zoom).
      */
     private var penColor by mutableIntStateOf(prefs.getInt(KEY_PEN_COLOR, Palette.colors.first()))
     private var penSizeDp by mutableFloatStateOf(prefs.getFloat(KEY_PEN_SIZE, 4f))
+    private var textColor by mutableIntStateOf(prefs.getInt(KEY_TEXT_COLOR, Palette.colors.first()))
+    private var textFont by mutableStateOf(
+        TextFont.entries.firstOrNull { it.name == prefs.getString(KEY_TEXT_FONT, null) } ?: TextFont.Plain,
+    )
+    private var textSizeDp by mutableFloatStateOf(prefs.getFloat(KEY_TEXT_SIZE, 24f))
+    private var textBold by mutableStateOf(prefs.getBoolean(KEY_TEXT_BOLD, false))
 
-    /** The layer whose style the colour and size buttons show and change, or null for a picture layer. */
-    private val styledLayer get() = drawing.activeLayer.takeUnless { it.isPicture }
+    private val linesLayer get() = drawing.activeLayer.takeIf { it.isLines }
+    private val textLayer get() = drawing.activeLayer.takeIf { it.isText }
 
-    /** ARGB colour new lines are drawn in: the current layer's colour. */
-    val lineColor: Int get() = styledLayer?.color ?: penColor
+    /** ARGB colour new lines are drawn in: the current Lines layer's colour. */
+    val lineColor: Int get() = linesLayer?.color ?: penColor
 
     /** Thickness of the current layer's lines, in dp at 100% zoom. */
-    val lineSizeDp: Float get() = styledLayer?.let { it.lineWidth / density } ?: penSizeDp
+    val lineSizeDp: Float get() = linesLayer?.let { it.lineWidth / density } ?: penSizeDp
 
     /** Thickness of the current layer's lines in world units (what the canvas uses). */
-    val lineWidth: Float get() = styledLayer?.lineWidth ?: (penSizeDp * density)
+    val lineWidth: Float get() = linesLayer?.lineWidth ?: (penSizeDp * density)
+
+    /** The current Text layer's style, or the one a new Text layer would get. */
+    val textStyle: TextStyle
+        get() = textLayer?.textStyle ?: TextStyle(textFont, textSizeDp * density, textBold)
+
+    val textSizeDisplayDp: Float get() = textStyle.size / density
+
+    /** Whether the toolbar's colour and size buttons are about text (true) or lines. */
+    val stylingText: Boolean
+        get() = tool == Tool.Text || (tool == Tool.Eraser && drawing.activeLayer.isText)
+
+    /** The colour the colour button shows and changes. */
+    val currentColor: Int get() = if (stylingText) textLayer?.color ?: textColor else lineColor
 
     private fun rememberActiveStyle() {
-        val layer = styledLayer ?: return
-        penColor = layer.color
-        penSizeDp = layer.lineWidth / density
+        linesLayer?.let {
+            penColor = it.color
+            penSizeDp = it.lineWidth / density
+        }
+        textLayer?.let {
+            textColor = it.color
+            textFont = it.textStyle.font
+            textSizeDp = it.textStyle.size / density
+            textBold = it.textStyle.bold
+        }
     }
 
     private fun newDrawing() = Drawing.new(penColor, penSizeDp * density)
 
+    /** Which tool the pen uses. Changing it finishes any text being typed. */
     var tool by mutableStateOf(Tool.Pen)
+        private set
+
+    fun selectTool(value: Tool) {
+        finishEditingText()
+        tool = value
+    }
+
     var eraseMode by mutableStateOf(
         if (prefs.getString(KEY_ERASE_MODE, null) == EraseMode.WholeLines.name) EraseMode.WholeLines else EraseMode.RubOut,
     )
@@ -227,45 +268,170 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
     var zoomPercent by mutableIntStateOf(100)
         private set
 
-    /** Last pan/zoom position, kept so it survives the screen rotating. */
-    var viewport = Viewport()
+    /** Last pan/zoom position, kept so it survives the screen rotating (and to place text being typed). */
+    var viewport by mutableStateOf(Viewport())
         private set
 
     private val history = History<Drawing>()
 
     /**
-     * Adds a finished line to the current layer. If that's a picture, the line goes on a new
-     * layer just above it instead (one undo step), so tracing just works.
+     * Adds a finished line to the current layer. If that's a picture or text layer, the line goes
+     * on a new Lines layer just above it instead (one undo step), so tracing just works.
      */
     fun addStroke(stroke: Stroke) {
-        if (!drawing.activeLayer.isPicture) {
+        if (drawing.activeLayer.isLines) {
             change(drawing.addStroke(stroke))
             return
         }
         val withLayer = drawing.addLayer(penColor, penSizeDp * density)
         change(withLayer.addStroke(stroke))
-        showNotice("Your line went on a new layer, \"${withLayer.activeLayer.name}\", above the picture.")
+        showNotice("Your line went on a new layer, \"${withLayer.activeLayer.name}\".")
     }
 
     /**
-     * Recolours every line on the current layer. Picking a colour means you want to draw,
-     * so it also switches back to the pen.
+     * Recolours everything on the current layer (lines or text, whichever the toolbar is showing).
+     * Picking a colour means you want to draw or write, so the eraser switches back to that tool.
      */
     fun pickColor(color: Int) {
-        penColor = color
-        tool = Tool.Pen
-        styledLayer?.let { change(drawing.setLayerColor(it.id, color)) }
+        if (stylingText) {
+            textColor = color
+            tool = Tool.Text
+            textLayer?.let { change(drawing.setLayerColor(it.id, color)) }
+        } else {
+            penColor = color
+            tool = Tool.Pen
+            linesLayer?.let { change(drawing.setLayerColor(it.id, color)) }
+        }
     }
 
     /** Called continuously while the size slider moves; [commitLineSize] ends the change. */
     fun previewLineSize(sizeDp: Float) {
         penSizeDp = sizeDp
-        val layer = styledLayer ?: return
+        val layer = linesLayer ?: return
         beginGesture()
         drawing = drawing.setLayerLineWidth(layer.id, sizeDp * density)
     }
 
     fun commitLineSize() = endGesture()
+
+    /** Called continuously while the text size slider moves; [commitTextSize] ends the change. */
+    fun previewTextSize(sizeDp: Float) {
+        textSizeDp = sizeDp
+        val layer = textLayer ?: return
+        beginGesture()
+        drawing = drawing.setLayerTextStyle(layer.id, layer.textStyle.copy(size = sizeDp * density))
+    }
+
+    fun commitTextSize() = endGesture()
+
+    fun pickFont(font: TextFont) {
+        textFont = font
+        textLayer?.let { change(drawing.setLayerTextStyle(it.id, it.textStyle.copy(font = font))) }
+    }
+
+    fun setBold(bold: Boolean) {
+        textBold = bold
+        textLayer?.let { change(drawing.setLayerTextStyle(it.id, it.textStyle.copy(bold = bold))) }
+    }
+
+    // ------------------------------------------------------------------ Text
+
+    /**
+     * Text being typed: a new piece ([itemId] null) or an existing one. [layerId] is the Text
+     * layer it belongs on, or null if a new Text layer will be made for it when it's finished.
+     */
+    class TextEditing(val layerId: Long?, val itemId: Long?, val x: Float, val y: Float, val initialText: String)
+
+    var textEditing by mutableStateOf<TextEditing?>(null)
+        private set
+
+    /** The words typed so far. */
+    var editingText by mutableStateOf("")
+
+    /** The style of the text being typed (its layer's, or what a new Text layer would get). */
+    val editingStyle: TextStyle
+        get() = textEditing?.layerId?.let { drawing.layer(it) }?.takeIf { it.isText }?.textStyle
+            ?: TextStyle(textFont, textSizeDp * density, textBold)
+
+    val editingColor: Int
+        get() = textEditing?.layerId?.let { drawing.layer(it) }?.takeIf { it.isText }?.color ?: textColor
+
+    private var grabbedText: Pair<Long, TextItem>? = null
+    private var pressedWhileEditing = false
+
+    /** Text tool pressed at (x, y). Grabs the piece of text there, if any, so it can be dragged. */
+    fun textPress(x: Float, y: Float): Boolean {
+        if (textEditing != null) {
+            // Tapping away from the text being typed finishes it.
+            finishEditingText()
+            pressedWhileEditing = true
+            return false
+        }
+        val (layer, item) = drawing.textAt(x, y, slop = 12f * density / viewport.scale) ?: return false
+        beginGesture()
+        drawing = drawing.selectLayer(layer.id)
+        grabbedText = layer.id to item
+        return true
+    }
+
+    fun textDrag(dx: Float, dy: Float) {
+        val (layerId, item) = grabbedText ?: return
+        drawing = drawing.updateText(layerId, item.movedTo(item.x + dx, item.y + dy))
+    }
+
+    fun textRelease(moved: Boolean, x: Float, y: Float) {
+        val grabbed = grabbedText
+        grabbedText = null
+        endGesture()
+        if (pressedWhileEditing) {
+            pressedWhileEditing = false
+            return
+        }
+        if (moved) return
+        if (grabbed != null) {
+            // Tapped a piece of text: edit it.
+            val (layerId, item) = grabbed
+            startEditing(TextEditing(layerId, item.id, item.x, item.y, item.text))
+            return
+        }
+        // Tapped an empty spot: start new text there, on the current Text layer if it can be seen.
+        val target = textLayer?.takeIf { it.visible }
+        val style = target?.textStyle ?: TextStyle(textFont, textSizeDp * density, textBold)
+        val lineHeight = TextLayout.measurer.metrics(style).lineHeight
+        startEditing(TextEditing(target?.id, null, x, y - lineHeight / 2f, ""))
+    }
+
+    private fun startEditing(editing: TextEditing) {
+        editingText = editing.initialText
+        textEditing = editing
+        layersPanelOpen = false
+    }
+
+    /** Saves the text being typed (one undo step) and stops editing. Blank text is dropped. */
+    fun finishEditingText() {
+        val editing = textEditing ?: return
+        textEditing = null
+        val text = editingText.trimEnd()
+        val layer = editing.layerId?.let { drawing.layer(it) }?.takeIf { it.isText }
+        when {
+            editing.itemId != null && layer != null ->
+                change(drawing.updateText(layer.id, TextItem(text, editing.x, editing.y, editing.itemId)))
+            text.isBlank() -> Unit
+            layer != null -> change(drawing.addText(TextItem(text, editing.x, editing.y), layer.id))
+            else -> {
+                val withLayer = drawing.addTextLayer(textColor, TextStyle(textFont, textSizeDp * density, textBold))
+                change(withLayer.addText(TextItem(text, editing.x, editing.y)))
+                showNotice("Your text went on a new layer, \"${withLayer.activeLayer.name}\".")
+            }
+        }
+    }
+
+    /** Deletes the text being typed (or just stops, if it's new). */
+    fun deleteEditingText() {
+        val editing = textEditing ?: return
+        textEditing = null
+        if (editing.itemId != null && editing.layerId != null) change(drawing.removeText(editing.layerId, editing.itemId))
+    }
 
     /** Colours made with "More colours…", newest first (up to 6), shown under the palette. */
     val recentColors = mutableStateListOf<Int>().apply {
@@ -283,11 +449,18 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
     private fun rememberToolSettings() {
         viewModelScope.launch {
             snapshotFlow {
-                listOf(penColor, penSizeDp, eraserSizeDp, eraseMode, recentColors.joinToString(","))
+                listOf(
+                    penColor, penSizeDp, eraserSizeDp, eraseMode, recentColors.joinToString(","),
+                    textColor, textFont, textSizeDp, textBold,
+                )
             }.collect {
                 prefs.edit()
                     .putInt(KEY_PEN_COLOR, penColor)
                     .putFloat(KEY_PEN_SIZE, penSizeDp)
+                    .putInt(KEY_TEXT_COLOR, textColor)
+                    .putString(KEY_TEXT_FONT, textFont.name)
+                    .putFloat(KEY_TEXT_SIZE, textSizeDp)
+                    .putBoolean(KEY_TEXT_BOLD, textBold)
                     .putFloat(KEY_ERASER_SIZE, eraserSizeDp)
                     .putString(KEY_ERASE_MODE, eraseMode.name)
                     .putString(KEY_RECENT_COLORS, recentColors.joinToString(","))
@@ -316,7 +489,20 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
 
     var layersPanelOpen by mutableStateOf(false)
 
-    fun addLayer() = change(drawing.addLayer(lineColor, lineWidth))
+    /** Adds a Lines layer above the current one, and switches to the pen. */
+    fun addLayer() {
+        finishEditingText()
+        change(drawing.addLayer(lineColor, lineWidth))
+        if (tool == Tool.Text) tool = Tool.Pen
+    }
+
+    /** Adds a Text layer above the current one, and switches to the Text tool. */
+    fun addTextLayer() {
+        finishEditingText()
+        change(drawing.addTextLayer(textColor, TextStyle(textFont, textSizeDp * density, textBold)))
+        tool = Tool.Text
+    }
+
     fun deleteLayer(id: Long) = change(drawing.deleteLayer(id))
     fun renameLayer(id: Long, name: String) = change(drawing.renameLayer(id, name))
     fun moveLayerUp(id: Long) = change(drawing.moveLayer(id, +1))
@@ -327,9 +513,16 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
         change(drawing.setLayerVisible(id, !layer.visible))
     }
 
-    /** Choosing which layer to draw on isn't an edit, so it isn't an undo step. */
+    /**
+     * Choosing which layer to draw on isn't an edit, so it isn't an undo step.
+     * The pen and Text tools follow the kind of layer chosen.
+     */
     fun selectLayer(id: Long) {
+        finishEditingText()
         drawing = drawing.selectLayer(id)
+        val layer = drawing.activeLayer
+        if (layer.isText && tool == Tool.Pen) tool = Tool.Text
+        if (layer.isLines && tool == Tool.Text) tool = Tool.Pen
     }
 
     /** Called continuously while the opacity slider moves; [commitLayerOpacity] ends the change. */
@@ -428,11 +621,13 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun undo() {
+        finishEditingText()
         history.undo(drawing)?.let { drawing = it }
         refreshHistoryState()
     }
 
     fun redo() {
+        finishEditingText()
         history.redo(drawing)?.let { drawing = it }
         refreshHistoryState()
     }
@@ -463,6 +658,10 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
         const val KEY_ERASER_SIZE = "eraserSize"
         const val KEY_ERASE_MODE = "eraseMode"
         const val KEY_RECENT_COLORS = "recentColors"
+        const val KEY_TEXT_COLOR = "textColor"
+        const val KEY_TEXT_FONT = "textFont"
+        const val KEY_TEXT_SIZE = "textSize"
+        const val KEY_TEXT_BOLD = "textBold"
     }
 }
 

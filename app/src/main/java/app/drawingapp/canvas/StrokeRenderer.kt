@@ -9,6 +9,7 @@ import app.drawingapp.model.Drawing
 import app.drawingapp.model.Layer
 import app.drawingapp.model.LayerImage
 import app.drawingapp.model.Stroke
+import app.drawingapp.model.TextLayout
 import java.util.WeakHashMap
 
 /**
@@ -65,11 +66,37 @@ class StrokeRenderer {
                 if (includePictures) drawPicture(canvas, image, layer.opacity)
                 continue
             }
-            if (layer.strokes.isEmpty()) continue
+            if (layer.isEmpty) continue
             val translucent = layer.opacity < 1f
             if (translucent) canvas.saveLayerAlpha(null, (layer.opacity * 255).toInt())
-            drawStrokes(canvas, layer, minWidth = minWidth)
+            drawContent(canvas, layer, minWidth = minWidth)
             if (translucent) canvas.restore()
+        }
+    }
+
+    /**
+     * Draws a Lines or Text layer's content (not its opacity), skipping anything outside [visible].
+     * [hiddenTextId] leaves out one piece of text, e.g. while it's being edited on top.
+     */
+    fun drawContent(canvas: Canvas, layer: Layer, visible: Bounds? = null, minWidth: Float = 0f, hiddenTextId: Long? = null) {
+        when {
+            layer.isText -> drawTexts(canvas, layer, visible, hiddenTextId)
+            layer.isLines -> drawStrokes(canvas, layer, visible, minWidth)
+        }
+    }
+
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
+
+    fun drawTexts(canvas: Canvas, layer: Layer, visible: Bounds? = null, hiddenTextId: Long? = null) {
+        val style = layer.textStyle
+        TextFonts.apply(textPaint, style)
+        textPaint.color = layer.color
+        for (item in layer.texts) {
+            if (item.id == hiddenTextId) continue
+            if (visible != null && !intersects(layer.textBounds(item), 0f, visible)) continue
+            for ((index, line) in item.lines.withIndex()) {
+                canvas.drawText(line, item.x, TextLayout.baseline(item, style, index), textPaint)
+            }
         }
     }
 

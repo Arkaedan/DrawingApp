@@ -11,6 +11,7 @@ import android.graphics.RectF
 import android.os.Build
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.View
 import app.drawingapp.model.Bounds
 import app.drawingapp.model.Drawing
@@ -71,6 +72,26 @@ class DrawingView(context: Context) : View(context) {
     var onErase: (x0: Float, y0: Float, x1: Float, y1: Float, radius: Float) -> Unit = { _, _, _, _, _ -> }
     var onEraseEnd: () -> Unit = {}
 
+    /**
+     * Text tool: the pen pressed at (x, y) in world coordinates. Return true if that grabbed a piece
+     * of text (so dragging moves it).
+     */
+    var onTextPress: (x: Float, y: Float) -> Boolean = { _, _ -> false }
+
+    /** Text tool: the grabbed text has been dragged by (dx, dy) world units since the press. */
+    var onTextDrag: (dx: Float, dy: Float) -> Unit = { _, _ -> }
+
+    /** Text tool: the pen lifted. [moved] is false for a tap (edit or place text at (x, y)). */
+    var onTextRelease: (moved: Boolean, x: Float, y: Float) -> Unit = { _, _, _ -> }
+
+    /** The piece of text being edited on top of the canvas, left out of the drawing meanwhile. */
+    var editingTextId: Long? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+
     /** Called when the pen touches down but can't draw or erase: the layer is hidden, or erasing a picture. */
     var onDrawBlocked: () -> Unit = {}
 
@@ -121,6 +142,14 @@ class DrawingView(context: Context) : View(context) {
 
     /** The stroke just finished, drawn until the updated [drawing] arrives so nothing flickers. */
     private var pendingStroke: Stroke? = null
+
+    // ---- Text tool press in progress ----
+    private var textTouch = false
+    private var textDownX = 0f
+    private var textDownY = 0f
+    private var textMoved = false
+    private var textGrabbed = false
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
 
     // ---- Eraser in progress ----
     /** True when the active pen pointer is erasing rather than drawing. */
@@ -192,6 +221,18 @@ class DrawingView(context: Context) : View(context) {
         viewport = viewport.zoomBy(1f / viewport.scale, width / 2f, height / 2f)
     }
 
+    /**
+     * Pans up or down (no zoom) so the world height [worldY] is in the upper part of the screen,
+     * where the on-screen keyboard won't cover it.
+     */
+    fun keepAboveKeyboard(worldY: Float) {
+        val y = viewport.toScreenY(worldY)
+        val top = 140f * density
+        val bottom = height * 0.4f
+        if (y in top..bottom) return
+        viewport = viewport.panBy(0f, (if (y < top) top else bottom) - y)
+    }
+
     // ------------------------------------------------------------------ Drawing
 
     override fun onDraw(canvas: Canvas) {
@@ -236,7 +277,7 @@ class DrawingView(context: Context) : View(context) {
             layerCache.drawMoved(canvas, viewport)
             return
         }
-        layerCache.update(drawing, viewport, width, height)
+        layerCache.update(drawing, viewport, width, height, hiddenText = editingTextId)
         layerCache.drawBelow(canvas)
 
         val drawingLive = strokePointerId != NO_POINTER && !erasing
@@ -244,9 +285,9 @@ class DrawingView(context: Context) : View(context) {
             canvas.save()
             canvas.translate(viewport.offsetX, viewport.offsetY)
             canvas.scale(viewport.scale, viewport.scale)
-            // A line drawn over a picture goes on a new layer just above it, at full opacity.
+            // A line drawn on a picture or text layer goes on a new layer just above it, at full opacity.
             val active = drawing.activeLayer
-            val opacity = if (active.isPicture) 1f else active.opacity
+            val opacity = if (active.isLines) active.opacity else 1f
             if (opacity < 1f) canvas.saveLayerAlpha(null, (opacity * 255).toInt())
             drawLiveLine(canvas)
             if (opacity < 1f) canvas.restore()
@@ -268,22 +309,21 @@ class DrawingView(context: Context) : View(context) {
             if (!layer.visible) continue
             val isActive = layer.id == drawing.activeLayerId
             // The line being drawn belongs to the active layer, so draw it there:
-            // under the layers above, and with this layer's opacity.
+            // under the layers above, and with this layer's opacity. A line drawn on a picture or
+            // text layer goes on a new layer just above it instead, at full opacity.
             val hasLive = isActive && (drawingLive || pendingStroke != null)
+            val liveHere = hasLive && layer.isLines
             val image = layer.image
             if (image != null) {
                 if (intersects(image.bounds, visible)) StrokeRenderer.Main.drawPicture(canvas, image, layer.opacity)
-                // A line drawn over a picture goes on a new layer just above it, at full opacity.
-                if (hasLive) drawLiveLine(canvas)
-                continue
+            } else if (!layer.isEmpty || liveHere) {
+                val translucent = layer.opacity < 1f
+                if (translucent) canvas.saveLayerAlpha(null, (layer.opacity * 255).toInt())
+                StrokeRenderer.Main.drawContent(canvas, layer, visible, hiddenTextId = editingTextId)
+                if (liveHere) drawLiveLine(canvas)
+                if (translucent) canvas.restore()
             }
-            if (layer.strokes.isEmpty() && !hasLive) continue
-
-            val translucent = layer.opacity < 1f
-            if (translucent) canvas.saveLayerAlpha(null, (layer.opacity * 255).toInt())
-            StrokeRenderer.Main.drawStrokes(canvas, layer, visible)
-            if (hasLive) drawLiveLine(canvas)
-            if (translucent) canvas.restore()
+            if (hasLive && !liveHere) drawLiveLine(canvas)
         }
         canvas.restore()
     }
@@ -339,12 +379,16 @@ class DrawingView(context: Context) : View(context) {
                     if (strokePointerId == NO_POINTER) {
                         stopFingerGesture()
                         val active = drawing.activeLayer
-                        if (!active.visible || (active.isPicture && shouldErase(event, index))) {
+                        val erase = shouldErase(event, index)
+                        if (tool == Tool.Text && !erase) {
+                            // Text finds (or makes) its own layer, so it isn't blocked here.
+                            startTextTouch(event, index)
+                        } else if (!active.visible || (active.isPicture && erase)) {
                             // Drawing on a hidden layer would be invisible and confusing, and
-                            // picture layers can't be erased. (Drawing on a picture layer puts
-                            // the line on a new layer above it.)
+                            // picture layers can't be erased. (Drawing on a picture or text layer
+                            // puts the line on a new layer above it.)
                             onDrawBlocked()
-                        } else if (shouldErase(event, index)) {
+                        } else if (erase) {
                             startErase(event, index)
                         } else {
                             startStroke(event, index)
@@ -358,7 +402,11 @@ class DrawingView(context: Context) : View(context) {
 
             MotionEvent.ACTION_MOVE -> {
                 if (strokePointerId != NO_POINTER) {
-                    if (erasing) continueErase(event) else continueStroke(event)
+                    when {
+                        erasing -> continueErase(event)
+                        textTouch -> continueTextTouch(event)
+                        else -> continueStroke(event)
+                    }
                 }
                 if (fingerIds.isNotEmpty()) updateGesture(event)
             }
@@ -367,7 +415,10 @@ class DrawingView(context: Context) : View(context) {
                 val index = event.actionIndex
                 val id = event.getPointerId(index)
                 if (id == strokePointerId) {
-                    if (erasing) {
+                    if (textTouch) {
+                        continueTextTouch(event)
+                        finishTextTouch(event, cancelled = wasCanceled(event))
+                    } else if (erasing) {
                         continueErase(event)
                         finishErase()
                     } else if (wasCanceled(event)) {
@@ -383,7 +434,11 @@ class DrawingView(context: Context) : View(context) {
             }
 
             MotionEvent.ACTION_CANCEL -> {
-                if (erasing) finishErase() else cancelStroke()
+                when {
+                    erasing -> finishErase()
+                    textTouch -> finishTextTouch(event, cancelled = true)
+                    else -> cancelStroke()
+                }
                 stopFingerGesture()
             }
         }
@@ -446,6 +501,38 @@ class DrawingView(context: Context) : View(context) {
     private fun wasCanceled(event: MotionEvent) =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             (event.flags and MotionEvent.FLAG_CANCELED) != 0
+
+    // ---- Text tool ----
+
+    private fun startTextTouch(event: MotionEvent, index: Int) {
+        strokePointerId = event.getPointerId(index)
+        textTouch = true
+        textMoved = false
+        textDownX = event.getX(index)
+        textDownY = event.getY(index)
+        textGrabbed = onTextPress(viewport.toWorldX(textDownX), viewport.toWorldY(textDownY))
+    }
+
+    private fun continueTextTouch(event: MotionEvent) {
+        val index = event.findPointerIndex(strokePointerId)
+        if (index < 0) return
+        val dx = event.getX(index) - textDownX
+        val dy = event.getY(index) - textDownY
+        if (!textMoved && dx * dx + dy * dy > touchSlop * touchSlop) textMoved = true
+        if (textMoved && textGrabbed) onTextDrag(dx / viewport.scale, dy / viewport.scale)
+    }
+
+    private fun finishTextTouch(event: MotionEvent, cancelled: Boolean) {
+        val index = event.findPointerIndex(strokePointerId)
+        val x = if (index >= 0) event.getX(index) else textDownX
+        val y = if (index >= 0) event.getY(index) else textDownY
+        // A cancelled touch (e.g. a palm) counts as "moved", so it never places text.
+        onTextRelease(textMoved || cancelled, viewport.toWorldX(x), viewport.toWorldY(y))
+        strokePointerId = NO_POINTER
+        textTouch = false
+        textGrabbed = false
+        penLastNearTime = SystemClock.uptimeMillis()
+    }
 
     // ---- Pen ----
 

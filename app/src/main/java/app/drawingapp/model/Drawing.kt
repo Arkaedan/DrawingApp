@@ -75,12 +75,24 @@ class LayerImage(
     fun movedTo(x: Float, y: Float, width: Float, height: Float) = LayerImage(bytes, mimeType, x, y, width, height)
 }
 
+/** What a layer holds. Each tool works on its own kind of layer. */
+enum class LayerKind {
+    /** Pen lines ([Layer.strokes]). */
+    Lines,
+
+    /** Pieces of text ([Layer.texts]). */
+    Text,
+
+    /** One picture to trace over ([Layer.image]). Can't be drawn on or erased. */
+    Picture,
+}
+
 /**
- * A layer holds either lines ([strokes]) or one [image]. Picture layers can't be drawn on,
- * which keeps a tracing picture from being changed by accident.
+ * A layer holds lines ([strokes]), text ([texts]) or one [image], depending on its [kind].
+ * Picture layers can't be drawn on, which keeps a tracing picture from being changed by accident.
  *
- * Style belongs to the layer: every line on it has the same [color] and [lineWidth].
- * A different colour goes on a different layer.
+ * Style belongs to the layer: everything on it has the same [color], every line the same
+ * [lineWidth], every piece of text the same [textStyle]. A different style goes on a different layer.
  */
 data class Layer(
     val name: String,
@@ -89,19 +101,39 @@ data class Layer(
     val opacity: Float = 1f,
     val id: Long = Ids.next(),
     val image: LayerImage? = null,
-    /** ARGB colour of every line on this layer. */
+    /** ARGB colour of everything on this layer. */
     val color: Int = DEFAULT_COLOR,
     /** Thickness of every line on this layer, in world units. */
     val lineWidth: Float = DEFAULT_LINE_WIDTH,
+    val kind: LayerKind = if (image != null) LayerKind.Picture else LayerKind.Lines,
+    val texts: List<TextItem> = emptyList(),
+    val textStyle: TextStyle = TextStyle.Default,
 ) {
-    val isPicture: Boolean get() = image != null
+    init {
+        require((kind == LayerKind.Picture) == (image != null)) { "Picture layers (and only they) have an image" }
+        require(kind == LayerKind.Lines || strokes.isEmpty()) { "Only Lines layers hold lines" }
+        require(kind == LayerKind.Text || texts.isEmpty()) { "Only Text layers hold text" }
+    }
+
+    val isPicture: Boolean get() = kind == LayerKind.Picture
+    val isText: Boolean get() = kind == LayerKind.Text
+    val isLines: Boolean get() = kind == LayerKind.Lines
+
+    val isEmpty: Boolean get() = strokes.isEmpty() && texts.isEmpty() && image == null
 
     /** Bounds of one of this layer's lines, including its thickness. */
     fun strokeBounds(stroke: Stroke): Bounds = stroke.pointBounds.inflate(lineWidth / 2f)
 
+    /** Bounds of one of this layer's pieces of text. */
+    fun textBounds(item: TextItem): Bounds = TextLayout.bounds(item, textStyle)
+
     /** Bounds of everything on this layer, or null if it's empty. */
-    fun contentBounds(): Bounds? =
-        image?.bounds ?: strokes.asSequence().map { it.pointBounds }.reduceOrNull { a, b -> a.union(b) }?.inflate(lineWidth / 2f)
+    fun contentBounds(): Bounds? = when (kind) {
+        LayerKind.Picture -> image?.bounds
+        LayerKind.Text -> texts.asSequence().map { textBounds(it) }.reduceOrNull { a, b -> a.union(b) }
+        LayerKind.Lines ->
+            strokes.asSequence().map { it.pointBounds }.reduceOrNull { a, b -> a.union(b) }?.inflate(lineWidth / 2f)
+    }
 
     companion object {
         const val DEFAULT_COLOR = 0xFF000000.toInt()
@@ -122,6 +154,43 @@ data class Drawing(
 
     fun addStroke(stroke: Stroke, layerId: Long = activeLayerId): Drawing =
         copy(layers = layers.map { if (it.id == layerId) it.copy(strokes = it.strokes + stroke) else it })
+
+    // ---- Text ----
+
+    /** Adds a piece of text to a Text layer. Blank text isn't added. */
+    fun addText(item: TextItem, layerId: Long = activeLayerId): Drawing {
+        if (item.text.isBlank()) return this
+        return updateLayer(layerId) { if (it.isText) it.copy(texts = it.texts + item) else it }
+    }
+
+    /**
+     * Replaces the piece of text with the same id as [item] (changed words or position).
+     * Blank text removes it, since empty text can't be seen.
+     */
+    fun updateText(layerId: Long, item: TextItem): Drawing {
+        if (item.text.isBlank()) return removeText(layerId, item.id)
+        return updateLayer(layerId) { layer ->
+            if (layer.texts.none { it.id == item.id }) return@updateLayer layer
+            val old = layer.texts.first { it.id == item.id }
+            if (old.text == item.text && old.x == item.x && old.y == item.y) return@updateLayer layer
+            layer.copy(texts = layer.texts.map { if (it.id == item.id) item else it })
+        }
+    }
+
+    fun removeText(layerId: Long, textId: Long): Drawing =
+        updateLayer(layerId) { layer -> layer.copy(texts = layer.texts.filterNot { it.id == textId }) }
+
+    /** The topmost piece of text on a visible Text layer within [slop] of (x, y), with its layer. */
+    fun textAt(x: Float, y: Float, slop: Float = 0f): Pair<Layer, TextItem>? {
+        for (layer in layers.asReversed()) {
+            if (!layer.visible || !layer.isText) continue
+            for (item in layer.texts.asReversed()) {
+                val b = layer.textBounds(item).inflate(slop)
+                if (x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) return layer to item
+            }
+        }
+        return null
+    }
 
     /**
      * Bounds of everything on visible layers (or all layers), or null if there's nothing.
@@ -159,9 +228,17 @@ data class Drawing(
 
     // ---- Layer operations. Each returns the same instance when nothing changes. ----
 
-    /** Adds a new empty layer just above the active one, in the given style, and makes it active. */
-    fun addLayer(color: Int = activeLayer.color, lineWidth: Float = activeLayer.lineWidth): Drawing {
-        val layer = Layer(name = "Layer ${nextLayerNumber()}", color = color, lineWidth = lineWidth)
+    /** Adds a new empty Lines layer just above the active one, in the given style, and makes it active. */
+    fun addLayer(color: Int = activeLayer.color, lineWidth: Float = activeLayer.lineWidth): Drawing =
+        insertAboveActive(Layer(name = "Layer ${nextNumber("Layer")}", color = color, lineWidth = lineWidth))
+
+    /** Adds a new empty Text layer just above the active one, in the given style, and makes it active. */
+    fun addTextLayer(color: Int, style: TextStyle): Drawing =
+        insertAboveActive(
+            Layer(name = "Text ${nextNumber("Text")}", kind = LayerKind.Text, color = color, textStyle = style),
+        )
+
+    private fun insertAboveActive(layer: Layer): Drawing {
         val index = layers.indexOfFirst { it.id == activeLayerId } + 1
         val newLayers = layers.toMutableList().apply { add(index, layer) }
         return copy(layers = newLayers, activeLayerId = layer.id)
@@ -201,12 +278,16 @@ data class Drawing(
 
     fun setLayerVisible(id: Long, visible: Boolean) = updateLayer(id) { it.copy(visible = visible) }
 
-    /** Recolours every line on a layer. */
+    /** Recolours everything on a layer. */
     fun setLayerColor(id: Long, color: Int) = updateLayer(id) { if (it.isPicture) it else it.copy(color = color) }
 
-    /** Changes the thickness of every line on a layer (the lines keep their shape). */
+    /** Changes the thickness of every line on a Lines layer (the lines keep their shape). */
     fun setLayerLineWidth(id: Long, width: Float) =
-        updateLayer(id) { if (it.isPicture || width <= 0f) it else it.copy(lineWidth = width) }
+        updateLayer(id) { if (!it.isLines || width <= 0f) it else it.copy(lineWidth = width) }
+
+    /** Changes the font, size or boldness of every piece of text on a Text layer. */
+    fun setLayerTextStyle(id: Long, style: TextStyle) =
+        updateLayer(id) { if (!it.isText || style.size <= 0f) it else it.copy(textStyle = style) }
 
     fun setLayerOpacity(id: Long, opacity: Float) = updateLayer(id) { it.copy(opacity = opacity.coerceIn(0f, 1f)) }
 
@@ -221,11 +302,15 @@ data class Drawing(
         return if (changed) copy(layers = newLayers) else this
     }
 
-    /** One more than the highest "Layer N" name in use, so new names don't repeat. */
-    private fun nextLayerNumber(): Int {
-        val pattern = Regex("""^Layer (\d+)$""")
+    /**
+     * The number for a new layer called "[prefix] N": one more than the highest in use, and more
+     * than the number of layers of that kind, so new names don't repeat.
+     */
+    private fun nextNumber(prefix: String): Int {
+        val pattern = Regex("""^${Regex.escape(prefix)} (\d+)$""")
         val highest = layers.mapNotNull { pattern.find(it.name)?.groupValues?.get(1)?.toIntOrNull() }.maxOrNull() ?: 0
-        return maxOf(highest, layers.count { !it.isPicture }) + 1
+        val sameKind = if (prefix == "Text") layers.count { it.isText } else layers.count { it.isLines }
+        return maxOf(highest, sameKind) + 1
     }
 
     companion object {

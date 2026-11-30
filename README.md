@@ -15,8 +15,9 @@ trace over pictures, and save your work as SVG or PNG.
   A resting palm is ignored while the pen is near the screen.
 - Toolbar, left to right:
   - **←** back to My drawings
-  - **Pen** and **Eraser**. With the eraser selected, tap **Rub out ▾** to switch between
-    rubbing out just what you touch and removing whole lines.
+  - **Pen**, **Eraser** and **Text** (T). With the eraser selected, tap **Rub out ▾** to switch
+    between rubbing out just what you touch and removing whole lines. The eraser removes a
+    whole piece of text if it touches it.
   - **Colour**: the current layer's colour. Every line on a layer has the same colour, so
     picking one recolours the whole layer straight away. For a different colour, add a new
     layer in **Layers** first, then pick its colour. 12 colours, plus **More colours…** to make
@@ -25,10 +26,20 @@ trace over pictures, and save your work as SVG or PNG.
     size, with a preview.
   - **Undo** / **Redo**.
   - **Zoom %**: tap for "Show whole drawing" or "Zoom to 100%".
+  - With **Text** selected: **Aa** picks the font (plain, serif, handwriting, monospace) and
+    bold, and the size button sets the text size. Like colour, these change all the text on
+    the current text layer.
 - Hold the **S Pen side button** while drawing to erase.
+
+**Text**: choose the T tool and tap with the pen where you want text, then type (Enter starts a
+new line). Tap elsewhere or **Done** to finish. Tap text with the T tool to change the words;
+drag it with the pen to move it. Text goes on a text layer; if you're on a drawing layer, a new
+text layer is made for you (and drawing with the pen on a text layer makes a new drawing
+layer).
 - Line thickness is fixed on the drawing, so lines stay the same thickness however far you zoom.
 
-**Layers** (top right): add, hide (eye), fade (opacity), rename, move up/down and delete layers.
+**Layers** (top right): add (a drawing layer or a text layer), hide (eye), fade (opacity),
+rename, move up/down and delete layers.
 The button shows which layer you're drawing on; the dot next to each layer is its colour.
 Drawings made before layer styles, where one layer mixed colours or thicknesses, are split into
 one layer per style when opened (e.g. "Layer 2" and "Layer 2 (2)").

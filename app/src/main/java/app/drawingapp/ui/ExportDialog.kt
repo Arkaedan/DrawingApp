@@ -74,7 +74,7 @@ fun ExportDialog(drawing: Drawing, drawingName: String, onDismiss: () -> Unit) {
     val options = ExportOptions(format, scale, whiteBackground, includePictures)
     val hasVisiblePictures = drawing.layers.any { it.visible && it.isPicture }
     val isEmpty = drawing.contentBounds(includePictures = includePictures) == null
-    val hasHiddenLayers = drawing.layers.any { !it.visible && (it.strokes.isNotEmpty() || it.isPicture) }
+    val hasHiddenLayers = drawing.layers.any { !it.visible && (!it.isEmpty) }
     val fileName = ExportMath.fileName(drawingName, format.extension)
     val pngSize = remember(drawing, scale, includePictures) {
         ExportMath.pngSize(SvgFormat.pageBounds(drawing, includeHidden = false, includePictures = includePictures), scale)
