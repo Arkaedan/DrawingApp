@@ -62,6 +62,10 @@ import app.drawingapp.model.Bounds
 import app.drawingapp.model.EraseMode
 import app.drawingapp.model.LayerKind
 import app.drawingapp.model.Tool
+import app.drawingapp.storage.Documents
+import app.drawingapp.storage.SvgImporter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -152,7 +156,7 @@ fun DrawingScreen(vm: DrawingViewModel, drawingId: String, onClose: () -> Unit) 
                 .padding(end = 16.dp, top = 12.dp),
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AddPictureButton(vm = vm, visibleBounds = { canvasView?.visibleWorldBounds() })
+                AddButton(vm = vm, visibleBounds = { canvasView?.visibleWorldBounds() })
                 ExportButton(onClick = { exportOpen = true })
                 LayersButton(
                     activeLayerName = vm.drawing.activeLayer.name,
@@ -240,7 +244,8 @@ private fun NoticeBubble(notice: Notice?, modifier: Modifier = Modifier) {
     LaunchedEffect(notice) {
         if (notice == null) return@LaunchedEffect
         visible = true
-        delay(3000)
+        // Longer messages stay up longer, so there's time to read them.
+        delay(maxOf(3000L, notice.text.length * 70L))
         visible = false
     }
     if (visible) {
@@ -286,11 +291,15 @@ private fun AdjustPictureBar(onDone: () -> Unit, modifier: Modifier = Modifier) 
     }
 }
 
-/** Opens the photo picker and adds the chosen picture on its own layer. */
+/**
+ * "Add": a picture to trace over (photo picker, goes on its own layer), or an SVG drawing from
+ * another app (system file picker, comes in as new layers above the current one).
+ */
 @Composable
-private fun AddPictureButton(vm: DrawingViewModel, visibleBounds: () -> Bounds?) {
+private fun AddButton(vm: DrawingViewModel, visibleBounds: () -> Bounds?) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var open by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -307,17 +316,70 @@ private fun AddPictureButton(vm: DrawingViewModel, visibleBounds: () -> Bounds?)
             }
         }
     }
-    FilledTonalButton(
-        enabled = !vm.importingPicture,
-        onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-    ) {
-        if (vm.importingPicture) {
-            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-        } else {
-            Icon(painterResource(R.drawable.ic_image), contentDescription = null)
+    val svgPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            vm.importingPicture = true
+            try {
+                val name = Documents.displayName(context, uri)
+                val bytes = Documents.readBytes(context, uri)
+                val result = withContext(Dispatchers.Default) { SvgImporter.import(bytes.inputStream(), name) }
+                val visible = visibleBounds() ?: Bounds(0f, 0f, 1000f, 700f)
+                vm.addImportedLayers(name, result.layers, result.note, visible)
+            } catch (e: Exception) {
+                Log.e("AddSvg", "Couldn't import SVG", e)
+                Toast.makeText(context, "Sorry, that file couldn't be read as an SVG drawing.", Toast.LENGTH_LONG).show()
+            } finally {
+                vm.importingPicture = false
+            }
         }
-        Spacer(Modifier.width(8.dp))
-        Text("Add picture")
+    }
+    Box {
+        FilledTonalButton(enabled = !vm.importingPicture, onClick = { open = true }) {
+            if (vm.importingPicture) {
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            } else {
+                Icon(painterResource(R.drawable.ic_add), contentDescription = null)
+            }
+            Spacer(Modifier.width(8.dp))
+            Text("Add")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                text = {
+                    Column(Modifier.padding(vertical = 4.dp)) {
+                        Text("Picture to trace over…", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "A photo or image, on its own layer",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                leadingIcon = { Icon(painterResource(R.drawable.ic_image), contentDescription = null) },
+                onClick = {
+                    open = false
+                    picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                },
+            )
+            DropdownMenuItem(
+                text = {
+                    Column(Modifier.padding(vertical = 4.dp)) {
+                        Text("SVG drawing…", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "From another app, as new layers you can edit",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                leadingIcon = { Icon(painterResource(R.drawable.ic_layers), contentDescription = null) },
+                onClick = {
+                    open = false
+                    svgPicker.launch(Documents.SVG_TYPES)
+                },
+            )
+        }
     }
 }
 

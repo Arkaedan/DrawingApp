@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 400 300">
+  <defs>
+    <style>.outline{fill:none;stroke:#1e88e5;stroke-width:4px}.dot{fill:#8e24aa}</style>
+    <linearGradient id="g"><stop offset="0" stop-color="#ff9800"/><stop offset="1" stop-color="#f44336"/></linearGradient>
+  </defs>
+  <circle cx="90" cy="90" r="60" fill="url(#g)"/>
+  <ellipse class="outline" cx="250" cy="90" rx="90" ry="45"/>
+  <circle class="dot" cx="250" cy="90" r="12"/>
+  <path d="M40 220 C 120 160, 200 280, 360 200" stroke="#43a047" stroke-width="6" fill="none" stroke-dasharray="12 6"/>
+  <image x="300" y="230" width="60" height="40" xlink:href="missing.png"/>
+  <text x="40" y="280" font-family="Courier New" font-size="20" transform="rotate(-5 40 280)">Monospace, rotated</text>
+</svg>

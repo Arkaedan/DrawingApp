@@ -263,6 +263,14 @@ data class Drawing(
 
     private fun insertAboveActive(layer: Layer): Drawing = insertAt(layers.indexOfFirst { it.id == activeLayerId } + 1, layer)
 
+    /** Adds [newLayers] (bottom first) just above the active layer; the top one becomes active. */
+    fun addLayers(newLayers: List<Layer>): Drawing {
+        if (newLayers.isEmpty()) return this
+        val index = layers.indexOfFirst { it.id == activeLayerId } + 1
+        val combined = layers.toMutableList().apply { addAll(index, newLayers) }
+        return copy(layers = combined, activeLayerId = newLayers.last().id)
+    }
+
     private fun insertAt(index: Int, layer: Layer): Drawing {
         val newLayers = layers.toMutableList().apply { add(index.coerceIn(0, size), layer) }
         return copy(layers = newLayers, activeLayerId = layer.id)

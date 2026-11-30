@@ -53,7 +53,15 @@ The button shows which layer you're drawing on; the dot next to each layer is it
 Drawings made before layer styles, where one layer mixed colours or thicknesses, are split into
 one layer per style when opened (e.g. "Layer 2" and "Layer 2 (2)").
 
-**Add picture** (top right): pick a photo to trace over. It goes on its own layer at the
+**SVG files from other apps**: on the home screen, **Open SVG file** makes a new drawing from
+an SVG (from Inkscape, an icon set, etc.). Inside a drawing, **Add → SVG drawing…** adds one as
+new layers above the current one, sized to fit the screen. Outlines become drawing layers,
+filled areas fill layers and text text layers, one layer per colour/style, so you can recolour
+and edit them like anything you drew. Inkscape layers keep their names. A message lists anything
+simplified (gradients become one colour, dashed lines become solid) or left out (pictures,
+clipping and effects, arrowheads).
+
+**Add → Picture to trace over…** (top right): pick a photo to trace over. It goes on its own layer at the
 bottom, faded to 50%. Drag it into place, pinch to resize, then tap **Done**. Use
 "Move or resize picture" in its layer menu to adjust it later. A picture can't be erased or
 changed by accident: drawing while a picture layer is chosen puts your line on a new layer just

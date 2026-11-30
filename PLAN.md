@@ -139,16 +139,25 @@ Each phase ends with something you can try on the tablet.
     - The result is saved as a smooth vector shape, so it stays crisp when zoomed and in SVG.
       Shapes slightly overlap the middle of the edge lines, so there's no white halo.
     - Erasers on a Shapes layer remove whole shapes they touch.
-11. **Open SVGs from other apps.** Import an SVG file as a new drawing (from the home screen) or
+11. ✅ **Open SVGs from other apps.** Import an SVG file as a new drawing (from the home screen) or
     into the current one.
+    *Done. Home screen: **Open SVG file**. In a drawing: **Add → SVG drawing…** (the old "Add
+    picture" button is now **Add**, with "Picture to trace over…" too). Our own SVG files open
+    exactly. Icon-sized files (under 200 units) are enlarged to 1000 units so pen sizes feel
+    normal; files added to a drawing are scaled to fill most of the screen. A little better than
+    planned: gradients come in as their average colour and dashed lines as solid lines (both
+    mentioned in the note), simple `<style>` sheets and `<use>` work, and text keeps its font
+    style, size and position. Fills use the even-odd rule, so the rare file that relies on
+    "nonzero" overlaps may show a hole where it shouldn't.*
     - Supports the common parts of SVG: paths, lines, polylines, polygons, rectangles, circles
       and ellipses with solid colours, plus groups, transforms and Inkscape layers. Curves are
       turned into closely spaced points. Outlines become Lines layers, filled areas Shapes
       layers, text Text layers — split into one layer per style (the phase 8 splitting).
-    - Not supported (left out, with a note saying how many items were skipped): gradients,
-      patterns, dashed lines, masks/clipping, filters, embedded pictures, varied line ends.
+    - Not supported (left out, with a note saying how many items were skipped): patterns,
+      masks/clipping, filters, embedded pictures, arrowheads, varied line ends.
       Shapes with both a fill and an outline become one of each.
-    - Tested against files exported from Inkscape and a few icon sets.
+    - Tested (unit tests) with an Inkscape-style layered file, a Material-style icon, and a file
+      with a stylesheet, gradient, dashes, picture and rotated text.
 
 Inside the app, phase 8 changes a layer from "a list of lines" to "a kind, a style and a list of
 things" (lines, text or shapes), so everything — undo, erasing, saving, export, thumbnails,

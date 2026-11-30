@@ -52,14 +52,35 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.drawingapp.GalleryViewModel
 import app.drawingapp.R
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.ui.platform.LocalContext
+import app.drawingapp.storage.Documents
 import app.drawingapp.storage.DrawingEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** The home screen: all your drawings, newest first, plus a big "New drawing" card. */
 @Composable
-fun GalleryScreen(vm: GalleryViewModel, onOpen: (String) -> Unit, onNew: () -> Unit) {
+fun GalleryScreen(
+    vm: GalleryViewModel,
+    onOpen: (String) -> Unit,
+    onNew: () -> Unit,
+    onImported: (id: String, note: String?) -> Unit,
+) {
     LaunchedEffect(Unit) { vm.refresh() }
+    val context = LocalContext.current
+    val svgPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            vm.importSvg(uri, onOpened = onImported, onError = {
+                Toast.makeText(context, "Sorry, that file couldn't be read as an SVG drawing.", Toast.LENGTH_LONG).show()
+            })
+        }
+    }
     var renaming by remember { mutableStateOf<DrawingEntry?>(null) }
     var deleting by remember { mutableStateOf<DrawingEntry?>(null) }
 
@@ -70,11 +91,26 @@ fun GalleryScreen(vm: GalleryViewModel, onOpen: (String) -> Unit, onNew: () -> U
                 .safeDrawingPadding()
                 .padding(horizontal = 32.dp),
         ) {
-            Text(
-                "My drawings",
-                style = MaterialTheme.typography.headlineMedium,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(top = 24.dp, bottom = 20.dp),
-            )
+            ) {
+                Text(
+                    "My drawings",
+                    style = MaterialTheme.typography.headlineMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                // Opens an SVG drawing made in another app (Inkscape, an icon set...) as a new drawing.
+                FilledTonalButton(enabled = !vm.importing, onClick = { svgPicker.launch(Documents.SVG_TYPES) }) {
+                    if (vm.importing) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(painterResource(R.drawable.ic_add), contentDescription = null)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text("Open SVG file")
+                }
+            }
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 240.dp),
                 horizontalArrangement = Arrangement.spacedBy(24.dp),

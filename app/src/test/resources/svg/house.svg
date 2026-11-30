@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="800" height="600" viewBox="0 0 800 600">
+  <title>House (test)</title>
+  <g inkscape:groupmode="layer" inkscape:label="Background">
+    <rect x="0" y="0" width="800" height="450" fill="#cfe8ff"/>
+    <rect x="0" y="450" width="800" height="150" fill="#9ccc65"/>
+    <circle cx="660" cy="110" r="55" fill="#ffd54f"/>
+  </g>
+  <g inkscape:groupmode="layer" inkscape:label="House">
+    <rect x="250" y="260" width="300" height="220" fill="#ffe0b2" stroke="#4e342e" stroke-width="6"/>
+    <path d="M230 270 L400 140 L570 270 Z" fill="#e57373" stroke="#4e342e" stroke-width="6" stroke-linejoin="round"/>
+    <rect x="370" y="370" width="60" height="110" rx="8" fill="#8d6e63" stroke="#4e342e" stroke-width="4"/>
+    <rect x="285" y="300" width="60" height="50" rx="6" fill="#bbdefb" stroke="#4e342e" stroke-width="4"/>
+    <rect x="455" y="300" width="60" height="50" rx="6" fill="#bbdefb" stroke="#4e342e" stroke-width="4"/>
+  </g>
+  <g inkscape:groupmode="layer" inkscape:label="Label">
+    <text x="400" y="560" font-family="Georgia, serif" font-size="36" text-anchor="middle" fill="#33691e">Home sweet home</text>
+  </g>
+</svg>

@@ -16,7 +16,9 @@ import androidx.lifecycle.viewModelScope
 import app.drawingapp.canvas.Viewport
 import app.drawingapp.model.Bounds
 import app.drawingapp.model.Drawing
+import app.drawingapp.model.Layer
 import app.drawingapp.model.LayerImage
+import app.drawingapp.model.Placement
 import app.drawingapp.model.EraseMode
 import app.drawingapp.model.Eraser
 import app.drawingapp.model.History
@@ -140,6 +142,13 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
         currentName = name
         drawingState.value = newDrawing // not via the setter: loading isn't a change to save
         rememberActiveStyle()
+        // Start with the tool for the layer the drawing opens on.
+        when (newDrawing.activeLayer.kind) {
+            LayerKind.Lines -> if (tool != Tool.Eraser) tool = Tool.Pen
+            LayerKind.Text -> if (tool != Tool.Eraser) tool = Tool.Text
+            LayerKind.Shapes -> if (tool != Tool.Eraser) tool = Tool.Fill
+            LayerKind.Picture -> Unit
+        }
         textEditing = null
         grabbedText = null
         history.clear()
@@ -148,6 +157,10 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
         dirty = false
         saveTimer?.cancel()
         fitRequest++
+        noticeOnOpen?.let {
+            noticeOnOpen = null
+            showNotice(it)
+        }
     }
 
     // ------------------------------------------------------------------ Autosave
@@ -679,6 +692,31 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
     /** The picture layer being moved/resized, or null when not adjusting a picture. */
     var adjustingPictureId by mutableStateOf<Long?>(null)
         private set
+
+    /**
+     * Adds the layers imported from an SVG file above the current layer, scaled to fit [visible]
+     * (what's on screen) and centred in it. One undo step.
+     */
+    fun addImportedLayers(name: String, layers: List<Layer>, note: String?, visible: Bounds) {
+        finishEditingText()
+        if (layers.isEmpty() || layers.all { it.isEmpty }) {
+            showNotice(listOfNotNull("Nothing in \"$name\" could be shown.", note).joinToString(" "))
+            return
+        }
+        change(drawing.addLayers(Placement.intoView(layers, visible)))
+        layersPanelOpen = false
+        when (drawing.activeLayer.kind) {
+            LayerKind.Lines -> tool = Tool.Pen
+            LayerKind.Text -> tool = Tool.Text
+            LayerKind.Shapes -> tool = Tool.Fill
+            LayerKind.Picture -> Unit
+        }
+        val count = if (layers.size == 1) "1 layer" else "${layers.size} layers"
+        showNotice(listOfNotNull("Added \"$name\" as $count.", note).joinToString(" "))
+    }
+
+    /** A message to show once the next drawing opens (e.g. what an imported file left out). */
+    var noticeOnOpen: String? = null
 
     /**
      * Adds a picture centred in [visible] (what's on screen), sized to fit comfortably,

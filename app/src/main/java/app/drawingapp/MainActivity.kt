@@ -40,6 +40,10 @@ class MainActivity : ComponentActivity() {
                         vm = galleryViewModel,
                         onOpen = { openId = it },
                         onNew = { drawingViewModel.createNew { newId -> openId = newId } },
+                        onImported = { newId, note ->
+                            drawingViewModel.noticeOnOpen = note
+                            openId = newId
+                        },
                     )
                 } else {
                     DrawingScreen(
