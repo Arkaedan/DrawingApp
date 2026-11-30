@@ -60,6 +60,7 @@ import app.drawingapp.canvas.DrawingView
 import app.drawingapp.canvas.PictureImporter
 import app.drawingapp.model.Bounds
 import app.drawingapp.model.EraseMode
+import app.drawingapp.model.LayerKind
 import app.drawingapp.model.Tool
 import android.util.Log
 import android.widget.Toast
@@ -112,6 +113,7 @@ fun DrawingScreen(vm: DrawingViewModel, drawingId: String, onClose: () -> Unit) 
                     onTextPress = vm::textPress
                     onTextDrag = vm::textDrag
                     onTextRelease = vm::textRelease
+                    onFillTap = { x, y -> vm.fillAt(x, y, visibleWorldBounds()) }
                     canvasView = this
                 }
             },
@@ -359,6 +361,12 @@ private fun Toolbar(
                 description = "Text",
                 onClick = { vm.selectTool(Tool.Text) },
             )
+            ToolButton(
+                selected = vm.tool == Tool.Fill,
+                icon = R.drawable.ic_fill,
+                description = "Fill",
+                onClick = { vm.selectTool(Tool.Fill) },
+            )
             if (vm.tool == Tool.Eraser) {
                 EraseModeButton(mode = vm.eraseMode, onPick = { vm.eraseMode = it })
             }
@@ -369,11 +377,13 @@ private fun Toolbar(
                 recentColors = vm.recentColors,
                 onPick = vm::pickColor,
                 onCustomColor = vm::pickCustomColor,
-                note = when {
-                    vm.stylingText && active.isText -> "Changes all text on this layer"
-                    vm.stylingText -> "For your next text, which goes on a new text layer"
-                    active.isLines -> "Changes every line on this layer"
-                    else -> "For your next line, which goes on a new layer"
+                note = when (vm.styleKind) {
+                    LayerKind.Text ->
+                        if (active.isText) "Changes all text on this layer" else "For your next text, which goes on a new text layer"
+                    LayerKind.Shapes ->
+                        if (active.isShapes) "Changes every fill on this layer" else "For your next fill, which goes on a new fill layer"
+                    else ->
+                        if (active.isLines) "Changes every line on this layer" else "For your next line, which goes on a new layer"
                 },
             )
             if (vm.tool == Tool.Text) {
@@ -389,6 +399,8 @@ private fun Toolbar(
                     onChangeFinished = vm::commitTextSize,
                     preview = { TextSizePreview(style.font, style.bold, vm.textSizeDisplayDp, vm.currentColor) },
                 )
+            } else if (vm.tool == Tool.Fill) {
+                // Fills have only a colour.
             } else if (vm.tool == Tool.Eraser) {
                 SizeButton(
                     title = "Eraser size",

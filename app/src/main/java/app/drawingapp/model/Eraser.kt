@@ -5,7 +5,7 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.sqrt
 
-enum class Tool { Pen, Eraser, Text }
+enum class Tool { Pen, Eraser, Text, Fill }
 
 enum class EraseMode {
     /** Removes only the parts of lines the eraser passes over. */
@@ -33,6 +33,7 @@ object Eraser {
         val layer = drawing.layers.firstOrNull { it.id == layerId } ?: return drawing
         if (!layer.visible) return drawing
         if (layer.isText) return eraseText(drawing, layer, x0, y0, x1, y1, radius)
+        if (layer.isShapes) return eraseShapes(drawing, layer, x0, y0, x1, y1, radius)
         if (layer.strokes.isEmpty()) return drawing
 
         // Move the eraser along the path in small steps so fast movements don't skip lines.
@@ -105,6 +106,26 @@ object Eraser {
         }
         if (remaining.size == layer.texts.size) return drawing
         return drawing.copy(layers = drawing.layers.map { if (it.id == layer.id) it.copy(texts = remaining) else it })
+    }
+
+    /** Fills are removed whole (in either mode) when the eraser's path touches them. */
+    private fun eraseShapes(
+        drawing: Drawing,
+        layer: Layer,
+        x0: Float, y0: Float,
+        x1: Float, y1: Float,
+        radius: Float,
+    ): Drawing {
+        val length = hypot(x1 - x0, y1 - y0)
+        val steps = max(1, ceil(length / max(radius / 2f, 0.01f)).toInt())
+        val remaining = layer.shapes.filterNot { shape ->
+            (0..steps).any { k ->
+                val t = k.toFloat() / steps
+                shape.touches(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, radius)
+            }
+        }
+        if (remaining.size == layer.shapes.size) return drawing
+        return drawing.copy(layers = drawing.layers.map { if (it.id == layer.id) it.copy(shapes = remaining) else it })
     }
 
     /** True if any part of the stroke's centre line is closer than [reach] to (cx, cy). */

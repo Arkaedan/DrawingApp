@@ -88,7 +88,7 @@ fun LayersPanel(vm: DrawingViewModel, modifier: Modifier = Modifier) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("Layers", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                AddLayerButton(onAddLines = vm::addLayer, onAddText = vm::addTextLayer)
+                AddLayerButton(onAddLines = vm::addLayer, onAddText = vm::addTextLayer, onAddFill = vm::addFillLayer)
                 IconButton(onClick = { vm.layersPanelOpen = false }) {
                     Icon(painterResource(R.drawable.ic_close), contentDescription = "Close layers")
                 }
@@ -197,6 +197,8 @@ private fun LayerRow(
                     layer.isPicture -> "Picture (for tracing)"
                     layer.isText && active -> "Text · writing on this layer"
                     layer.isText -> "Text"
+                    layer.isShapes && active -> "Fill · filling on this layer"
+                    layer.isShapes -> "Fill"
                     active -> "Drawing on this layer"
                     else -> null
                 }
@@ -249,9 +251,9 @@ private fun LayerRow(
     }
 }
 
-/** "Add layer", asking which kind: lines to draw, or text. */
+/** "Add layer", asking which kind: lines to draw, text, or colour fills. */
 @Composable
-private fun AddLayerButton(onAddLines: () -> Unit, onAddText: () -> Unit) {
+private fun AddLayerButton(onAddLines: () -> Unit, onAddText: () -> Unit, onAddFill: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         TextButton(onClick = { open = true }) {
@@ -274,6 +276,14 @@ private fun AddLayerButton(onAddLines: () -> Unit, onAddText: () -> Unit) {
                 onClick = {
                     open = false
                     onAddText()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Fill layer") },
+                leadingIcon = { Icon(painterResource(R.drawable.ic_fill), contentDescription = null) },
+                onClick = {
+                    open = false
+                    onAddFill()
                 },
             )
         }

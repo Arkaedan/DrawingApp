@@ -8,6 +8,7 @@ import app.drawingapp.model.Bounds
 import app.drawingapp.model.Drawing
 import app.drawingapp.model.Layer
 import app.drawingapp.model.LayerImage
+import app.drawingapp.model.Shape
 import app.drawingapp.model.Stroke
 import app.drawingapp.model.TextLayout
 import java.util.WeakHashMap
@@ -75,13 +76,35 @@ class StrokeRenderer {
     }
 
     /**
-     * Draws a Lines or Text layer's content (not its opacity), skipping anything outside [visible].
-     * [hiddenTextId] leaves out one piece of text, e.g. while it's being edited on top.
+     * Draws a Lines, Text or Shapes layer's content (not its opacity), skipping anything outside
+     * [visible]. [hiddenTextId] leaves out one piece of text, e.g. while it's being edited on top.
      */
     fun drawContent(canvas: Canvas, layer: Layer, visible: Bounds? = null, minWidth: Float = 0f, hiddenTextId: Long? = null) {
         when {
             layer.isText -> drawTexts(canvas, layer, visible, hiddenTextId)
             layer.isLines -> drawStrokes(canvas, layer, visible, minWidth)
+            layer.isShapes -> drawShapes(canvas, layer, visible)
+        }
+    }
+
+    private val shapePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val shapePaths = WeakHashMap<Shape, Path>()
+
+    fun drawShapes(canvas: Canvas, layer: Layer, visible: Bounds? = null) {
+        shapePaint.color = layer.color
+        for (shape in layer.shapes) {
+            if (visible != null && !intersects(shape.bounds, 0f, visible)) continue
+            val path = shapePaths.getOrPut(shape) {
+                Path().apply {
+                    fillType = Path.FillType.EVEN_ODD
+                    for (loop in shape.loops) {
+                        moveTo(loop[0], loop[1])
+                        for (i in 2 until loop.size step 2) lineTo(loop[i], loop[i + 1])
+                        close()
+                    }
+                }
+            }
+            canvas.drawPath(path, shapePaint)
         }
     }
 

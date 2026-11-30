@@ -15,9 +15,11 @@ trace over pictures, and save your work as SVG or PNG.
   A resting palm is ignored while the pen is near the screen.
 - Toolbar, left to right:
   - **←** back to My drawings
-  - **Pen**, **Eraser** and **Text** (T). With the eraser selected, tap **Rub out ▾** to switch
-    between rubbing out just what you touch and removing whole lines. The eraser removes a
-    whole piece of text if it touches it.
+  - **Pen**, **Eraser**, **Text** (T) and **Fill** (paint bucket). With the eraser selected, tap
+    **Rub out ▾** to switch between rubbing out just what you touch and removing whole lines.
+    The eraser removes a whole piece of text, or a whole fill, if it touches it.
+  - Picking a tool also moves to the nearest layer of its kind (drawing, text or fill layer),
+    and choosing a layer in **Layers** picks the matching tool.
   - **Colour**: the current layer's colour. Every line on a layer has the same colour, so
     picking one recolours the whole layer straight away. For a different colour, add a new
     layer in **Layers** first, then pick its colour. 12 colours, plus **More colours…** to make
@@ -38,7 +40,14 @@ text layer is made for you (and drawing with the pen on a text layer makes a new
 layer).
 - Line thickness is fixed on the drawing, so lines stay the same thickness however far you zoom.
 
-**Layers** (top right): add (a drawing layer or a text layer), hide (eye), fade (opacity),
+**Fill**: choose the paint bucket and tap inside an area your lines close in. Lines on every
+visible drawing layer count as edges, and small gaps in them are closed for you. The colour goes
+on a fill layer, made for you under your current drawing layer if needed, so it sits neatly
+beneath the lines. The area has to fit on screen: if it runs off the edge (or out through a big
+gap), nothing is filled and a message says why. Each fill layer has one colour; for another
+colour, add another fill layer.
+
+**Layers** (top right): add (a drawing, text or fill layer), hide (eye), fade (opacity),
 rename, move up/down and delete layers.
 The button shows which layer you're drawing on; the dot next to each layer is its colour.
 Drawings made before layer styles, where one layer mixed colours or thicknesses, are split into

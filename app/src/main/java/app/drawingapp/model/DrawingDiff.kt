@@ -34,8 +34,8 @@ object DrawingDiff {
                 return DrawingChange.Everything
             }
             if (!b.visible) continue
-            if (a.texts !== b.texts) {
-                // Text changes are rare and small: redraw where the layer's text was and is now.
+            if (a.texts !== b.texts || a.shapes !== b.shapes) {
+                // Text and fill changes are rare: redraw where the layer's content was and is now.
                 val area = listOfNotNull(a.contentBounds(), b.contentBounds()).reduceOrNull { x, y -> x.union(y) }
                 area?.inflate(1f)?.let { dirty = dirty?.union(it) ?: it }
             }

@@ -7,6 +7,7 @@ import app.drawingapp.model.LayerImage
 import java.util.Base64
 import app.drawingapp.model.LayerKind
 import app.drawingapp.model.LayerSplitter
+import app.drawingapp.model.Shape
 import app.drawingapp.model.Stroke
 import app.drawingapp.model.StyledStroke
 import app.drawingapp.model.TextFont
@@ -29,6 +30,8 @@ import kotlin.math.roundToLong
  *   every line inside inherits.
  * - Each line is a smooth `<path>`. It also carries its exact pen points in a `da:points`
  *   attribute, so the app can reopen the file without any loss.
+ * - Text layers hold `<text>` (one `<tspan>` per line); fill layers hold filled `<path>`s
+ *   (straight-sided outlines, holes by the even-odd rule). Their style is on the `<g>` too.
  * - Reading also accepts a style on each `<path>` (files from before layer styles). Lines
  *   with different styles on one layer are split into one layer per style.
  */
@@ -92,10 +95,12 @@ object SvgFormat {
             if (includeAppData && layer.id == drawing.activeLayerId) sb.append(" da:active=\"true\"")
             if (layer.isLines) writeLineStyle(sb, layer)
             if (layer.isText) writeTextStyle(sb, layer, includeAppData)
+            if (layer.isShapes) writeFillStyle(sb, layer, includeAppData)
             sb.append(">\n")
             layer.image?.let { writeImage(sb, it) }
             for (stroke in layer.strokes) writeStroke(sb, stroke, includeAppData)
             for (item in layer.texts) writeText(sb, item, layer.textStyle, includeAppData)
+            for (shape in layer.shapes) writeShape(sb, shape)
             sb.append("  </g>\n")
         }
         sb.append("</svg>\n")
@@ -118,6 +123,27 @@ object SvgFormat {
         if (alpha < 255) sb.append(" stroke-opacity=\"").num(alpha / 255f, 3).append('"')
         sb.append(" stroke-width=\"").num(layer.lineWidth).append('"')
         sb.append(" stroke-linecap=\"round\" stroke-linejoin=\"round\"")
+    }
+
+    /** A fill layer's colour on its `<g>`, inherited by every filled `<path>` inside. */
+    private fun writeFillStyle(sb: StringBuilder, layer: Layer, includeAppData: Boolean) {
+        if (includeAppData) sb.append(" da:kind=\"shapes\"")
+        sb.append(" fill=\"").append(hexColor(layer.color)).append('"')
+        val alpha = (layer.color ushr 24) and 0xFF
+        if (alpha < 255) sb.append(" fill-opacity=\"").num(alpha / 255f, 3).append('"')
+        sb.append(" fill-rule=\"evenodd\" stroke=\"none\"")
+    }
+
+    /** A filled area: each outline as "M x y L x y x y ... Z". */
+    private fun writeShape(sb: StringBuilder, shape: Shape) {
+        sb.append("    <path d=\"")
+        for ((index, loop) in shape.loops.withIndex()) {
+            if (index > 0) sb.append(' ')
+            sb.append('M').num(loop[0]).append(' ').num(loop[1]).append(" L")
+            for (i in 2 until loop.size step 2) sb.append(' ').num(loop[i]).append(' ').num(loop[i + 1])
+            sb.append(" Z")
+        }
+        sb.append("\"/>\n")
     }
 
     /** The layer's text style on its `<g>`, inherited by every `<text>` inside. */
@@ -204,6 +230,12 @@ object SvgFormat {
                     val name = el.getAttributeNS(NS_INKSCAPE, "label").ifEmpty { "Layer ${layers.size + 1}" }
                     val visible = !el.getAttribute("style").replace(" ", "").contains("display:none")
                     val opacity = el.getAttribute("opacity").toFloatOrNull()?.coerceIn(0f, 1f) ?: 1f
+                    if (el.getAttributeNS(NS_APP, "kind") == "shapes") {
+                        val layer = readFillLayer(el, name, visible, opacity)
+                        if (el.getAttributeNS(NS_APP, "active") == "true") activeId = layer.id
+                        layers += layer
+                        continue
+                    }
                     val isText = el.getAttributeNS(NS_APP, "kind") == "text" ||
                         el.childElements().any { it.localName == "text" }
                     if (isText) {
@@ -245,6 +277,38 @@ object SvgFormat {
         val width = num("width") ?: return null
         val height = num("height") ?: return null
         return LayerImage(bytes, match.groupValues[1], num("x") ?: 0f, num("y") ?: 0f, width, height)
+    }
+
+    /** A fill layer written by [writeFillStyle] and [writeShape]. */
+    private fun readFillLayer(el: Element, name: String, visible: Boolean, opacity: Float): Layer {
+        val rgb = parseHexColor(el.getAttribute("fill")) ?: Layer.DEFAULT_COLOR
+        val alpha = el.getAttribute("fill-opacity").toFloatOrNull()
+            ?.let { (it.coerceIn(0f, 1f) * 255).roundToInt() } ?: (rgb ushr 24)
+        val shapes = el.childElements().filter { it.localName == "path" }.mapNotNull { readShape(it.getAttribute("d")) }.toList()
+        return Layer(
+            name = name, visible = visible, opacity = opacity, kind = LayerKind.Shapes,
+            color = (alpha shl 24) or (rgb and 0x00FFFFFF), shapes = shapes,
+        )
+    }
+
+    /** Reads outlines made only of absolute M, L and Z commands (as [writeShape] writes them). */
+    private fun readShape(d: String): Shape? {
+        val loops = ArrayList<FloatArray>()
+        var current = ArrayList<Float>()
+        fun close() {
+            if (current.size >= 6) loops += current.toFloatArray()
+            current = ArrayList()
+        }
+        for (token in Regex("[MLZmlz]|-?[0-9]*[.]?[0-9]+(?:[eE][-+]?[0-9]+)?").findAll(d).map { it.value }) {
+            when (token) {
+                "M", "m" -> close()
+                "L", "l" -> Unit
+                "Z", "z" -> close()
+                else -> current += token.toFloat()
+            }
+        }
+        close()
+        return if (loops.isEmpty() || loops.any { it.size % 2 != 0 }) null else Shape(loops)
     }
 
     /** A Text layer: style from the `<g>`, one [TextItem] per `<text>` (one line per `<tspan>`). */

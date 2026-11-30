@@ -123,7 +123,13 @@ Each phase ends with something you can try on the tablet.
    - Saved in the SVG as real `<text>`, so it stays editable. PNG export looks exactly like the
      app. Other programs opening the SVG may show a similar-looking font if they don't have the
      same one (handwriting style varies most).
-10. **Fill.** A new **Fill** tool (paint bucket), working on Shapes layers.
+10. ✅ **Fill.** A new **Fill** tool (paint bucket), working on Shapes layers (called "Fill" layers
+    in the app).
+    *Done. Gaps up to about 10 dp on screen are closed (zoom out to close bigger ones). A fill
+    takes about 0.2 s on the tablet. Fill outlines are straight-sided at about 1 pixel's
+    accuracy at the zoom you filled at; the edges sit under the lines, so they look clean.
+    Picking a tool now also moves to the nearest layer of its kind (pen → drawing layer,
+    T → text layer, Fill → fill layer), and choosing a layer picks the matching tool.*
     - Tap inside a closed-in area with the pen and it fills with the Shapes layer's colour.
     - Lines on **all visible Lines layers** count as edges. So line art stays on its layer and
       colour goes on Shapes layers underneath. Text and traced pictures are ignored.

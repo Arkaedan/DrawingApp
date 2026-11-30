@@ -2,6 +2,7 @@ package app.drawingapp
 
 import android.app.Application
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
@@ -26,7 +27,12 @@ import app.drawingapp.model.TextLayout
 import app.drawingapp.model.TextStyle
 import app.drawingapp.model.Tool
 import app.drawingapp.storage.DrawingRepository
+import app.drawingapp.model.FillFinder
+import app.drawingapp.model.LayerKind
+import app.drawingapp.model.Shape
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -208,6 +214,8 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
 
     private val linesLayer get() = drawing.activeLayer.takeIf { it.isLines }
     private val textLayer get() = drawing.activeLayer.takeIf { it.isText }
+    private val shapesLayer get() = drawing.activeLayer.takeIf { it.isShapes }
+    private var fillColor by mutableIntStateOf(prefs.getInt(KEY_FILL_COLOR, Palette.colors[4]))
 
     /** ARGB colour new lines are drawn in: the current Lines layer's colour. */
     val lineColor: Int get() = linesLayer?.color ?: penColor
@@ -224,12 +232,24 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
 
     val textSizeDisplayDp: Float get() = textStyle.size / density
 
-    /** Whether the toolbar's colour and size buttons are about text (true) or lines. */
-    val stylingText: Boolean
-        get() = tool == Tool.Text || (tool == Tool.Eraser && drawing.activeLayer.isText)
+    /** Which kind of layer the toolbar's colour (and size) buttons are about: the tool's kind. */
+    val styleKind: LayerKind
+        get() = when (tool) {
+            Tool.Pen -> LayerKind.Lines
+            Tool.Text -> LayerKind.Text
+            Tool.Fill -> LayerKind.Shapes
+            Tool.Eraser -> drawing.activeLayer.kind.takeUnless { it == LayerKind.Picture } ?: LayerKind.Lines
+        }
+
+    val stylingText: Boolean get() = styleKind == LayerKind.Text
 
     /** The colour the colour button shows and changes. */
-    val currentColor: Int get() = if (stylingText) textLayer?.color ?: textColor else lineColor
+    val currentColor: Int
+        get() = when (styleKind) {
+            LayerKind.Text -> textLayer?.color ?: textColor
+            LayerKind.Shapes -> shapesLayer?.color ?: fillColor
+            else -> lineColor
+        }
 
     private fun rememberActiveStyle() {
         linesLayer?.let {
@@ -242,6 +262,7 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
             textSizeDp = it.textStyle.size / density
             textBold = it.textStyle.bold
         }
+        shapesLayer?.let { fillColor = it.color }
     }
 
     private fun newDrawing() = Drawing.new(penColor, penSizeDp * density)
@@ -250,9 +271,20 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
     var tool by mutableStateOf(Tool.Pen)
         private set
 
+    /**
+     * Switches tool. The pen, Text and Fill tools each work on their own kind of layer, so this
+     * also moves to the nearest layer of that kind, if there is one (not an undo step).
+     */
     fun selectTool(value: Tool) {
         finishEditingText()
         tool = value
+        val kind = when (value) {
+            Tool.Pen -> LayerKind.Lines
+            Tool.Text -> LayerKind.Text
+            Tool.Fill -> LayerKind.Shapes
+            Tool.Eraser -> return
+        }
+        drawing.nearestLayer(kind)?.let { drawing = drawing.selectLayer(it.id) }
     }
 
     var eraseMode by mutableStateOf(
@@ -293,15 +325,86 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
      * Picking a colour means you want to draw or write, so the eraser switches back to that tool.
      */
     fun pickColor(color: Int) {
-        if (stylingText) {
-            textColor = color
-            tool = Tool.Text
-            textLayer?.let { change(drawing.setLayerColor(it.id, color)) }
-        } else {
-            penColor = color
-            tool = Tool.Pen
-            linesLayer?.let { change(drawing.setLayerColor(it.id, color)) }
+        when (styleKind) {
+            LayerKind.Text -> {
+                textColor = color
+                tool = Tool.Text
+                textLayer?.let { change(drawing.setLayerColor(it.id, color)) }
+            }
+            LayerKind.Shapes -> {
+                fillColor = color
+                tool = Tool.Fill
+                shapesLayer?.let { change(drawing.setLayerColor(it.id, color)) }
+            }
+            else -> {
+                penColor = color
+                tool = Tool.Pen
+                linesLayer?.let { change(drawing.setLayerColor(it.id, color)) }
+            }
         }
+    }
+
+    // ------------------------------------------------------------------ Fill
+
+    private var filling = false
+
+    /**
+     * Fills the closed-in area around (x, y) with the Fill tool. [visible] is what's on screen,
+     * which the area must fit inside. The work runs in the background; a message explains if
+     * nothing could be filled.
+     */
+    fun fillAt(x: Float, y: Float, visible: Bounds) {
+        if (filling) return
+        val target = shapesLayer?.takeIf { it.visible }
+        if (target != null && target.shapes.any { it.contains(x, y) }) {
+            showNotice("That area is already filled on this layer.")
+            return
+        }
+        val scale = viewport.scale
+        val edges = drawing.layers.filter { it.visible && it.isLines }.flatMap { layer ->
+            layer.strokes
+                .filter { val b = layer.strokeBounds(it); b.right >= visible.left && b.left <= visible.right && b.bottom >= visible.top && b.top <= visible.bottom }
+                .map { FillFinder.Edge(it.points, layer.lineWidth) }
+        }
+        filling = true
+        viewModelScope.launch {
+            val started = SystemClock.uptimeMillis()
+            val result = withContext(Dispatchers.Default) {
+                FillFinder.find(
+                    edges, visible,
+                    cell = 2f / scale, // about 2 screen pixels
+                    gap = FILL_GAP_DP * density / scale, // closes gaps up to about twice this on screen
+                    overlap = 4f / scale, // tucks a couple of pixels under the lines
+                    x = x, y = y,
+                )
+            }
+            filling = false
+            Log.d(TAG, "Fill took ${SystemClock.uptimeMillis() - started} ms: $result")
+            when (result) {
+                is FillFinder.Result.Filled -> addFill(result.shape)
+                FillFinder.Result.OnLine -> showNotice("Tap inside an area, not on a line.")
+                FillFinder.Result.TooSmall -> showNotice("That area is too narrow to fill at this zoom. Zoom in and try again.")
+                FillFinder.Result.NotClosed ->
+                    showNotice("That area isn't closed in. Close the gap, or zoom out so all of it is on screen.")
+            }
+        }
+    }
+
+    /**
+     * Puts a fill on the current fill layer, or on a new fill layer: under the current layer if
+     * that's lines or text (so the colour sits beneath them), else above it. One undo step.
+     */
+    private fun addFill(shape: Shape) {
+        val active = drawing.activeLayer
+        if (active.isShapes && active.visible) {
+            change(drawing.addShape(shape))
+            return
+        }
+        val below = active.isLines || active.isText
+        val withLayer = drawing.addShapesLayer(fillColor, below)
+        change(withLayer.addShape(shape))
+        val where = if (below) ", under \"${active.name}\"" else ""
+        showNotice("Your fill went on a new layer, \"${withLayer.activeLayer.name}\"$where.")
     }
 
     /** Called continuously while the size slider moves; [commitLineSize] ends the change. */
@@ -451,7 +554,7 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
             snapshotFlow {
                 listOf(
                     penColor, penSizeDp, eraserSizeDp, eraseMode, recentColors.joinToString(","),
-                    textColor, textFont, textSizeDp, textBold,
+                    textColor, textFont, textSizeDp, textBold, fillColor,
                 )
             }.collect {
                 prefs.edit()
@@ -461,6 +564,7 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
                     .putString(KEY_TEXT_FONT, textFont.name)
                     .putFloat(KEY_TEXT_SIZE, textSizeDp)
                     .putBoolean(KEY_TEXT_BOLD, textBold)
+                    .putInt(KEY_FILL_COLOR, fillColor)
                     .putFloat(KEY_ERASER_SIZE, eraserSizeDp)
                     .putString(KEY_ERASE_MODE, eraseMode.name)
                     .putString(KEY_RECENT_COLORS, recentColors.joinToString(","))
@@ -493,7 +597,15 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
     fun addLayer() {
         finishEditingText()
         change(drawing.addLayer(lineColor, lineWidth))
-        if (tool == Tool.Text) tool = Tool.Pen
+        if (tool == Tool.Text || tool == Tool.Fill) tool = Tool.Pen
+    }
+
+    /** Adds a fill layer (under the current one if that's lines or text) and switches to Fill. */
+    fun addFillLayer() {
+        finishEditingText()
+        val active = drawing.activeLayer
+        change(drawing.addShapesLayer(fillColor, below = active.isLines || active.isText))
+        tool = Tool.Fill
     }
 
     /** Adds a Text layer above the current one, and switches to the Text tool. */
@@ -521,8 +633,14 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
         finishEditingText()
         drawing = drawing.selectLayer(id)
         val layer = drawing.activeLayer
-        if (layer.isText && tool == Tool.Pen) tool = Tool.Text
-        if (layer.isLines && tool == Tool.Text) tool = Tool.Pen
+        if (tool != Tool.Eraser) {
+            when (layer.kind) {
+                LayerKind.Lines -> tool = Tool.Pen
+                LayerKind.Text -> tool = Tool.Text
+                LayerKind.Shapes -> tool = Tool.Fill
+                LayerKind.Picture -> Unit
+            }
+        }
     }
 
     /** Called continuously while the opacity slider moves; [commitLayerOpacity] ends the change. */
@@ -662,6 +780,10 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
         const val KEY_TEXT_FONT = "textFont"
         const val KEY_TEXT_SIZE = "textSize"
         const val KEY_TEXT_BOLD = "textBold"
+        const val KEY_FILL_COLOR = "fillColor"
+
+        /** Gaps in lines up to about twice this (in dp on screen) are closed when filling. */
+        const val FILL_GAP_DP = 5f
     }
 }
 

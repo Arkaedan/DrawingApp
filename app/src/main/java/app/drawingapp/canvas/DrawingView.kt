@@ -84,6 +84,9 @@ class DrawingView(context: Context) : View(context) {
     /** Text tool: the pen lifted. [moved] is false for a tap (edit or place text at (x, y)). */
     var onTextRelease: (moved: Boolean, x: Float, y: Float) -> Unit = { _, _, _ -> }
 
+    /** Fill tool: the pen tapped at (x, y) in world coordinates. */
+    var onFillTap: (x: Float, y: Float) -> Unit = { _, _ -> }
+
     /** The piece of text being edited on top of the canvas, left out of the drawing meanwhile. */
     var editingTextId: Long? = null
         set(value) {
@@ -380,8 +383,8 @@ class DrawingView(context: Context) : View(context) {
                         stopFingerGesture()
                         val active = drawing.activeLayer
                         val erase = shouldErase(event, index)
-                        if (tool == Tool.Text && !erase) {
-                            // Text finds (or makes) its own layer, so it isn't blocked here.
+                        if ((tool == Tool.Text || tool == Tool.Fill) && !erase) {
+                            // Text and fills find (or make) their own layer, so they aren't blocked here.
                             startTextTouch(event, index)
                         } else if (!active.visible || (active.isPicture && erase)) {
                             // Drawing on a hidden layer would be invisible and confusing, and
@@ -502,7 +505,7 @@ class DrawingView(context: Context) : View(context) {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             (event.flags and MotionEvent.FLAG_CANCELED) != 0
 
-    // ---- Text tool ----
+    // ---- Text and Fill tools: a tap (Text: or a drag of existing text) ----
 
     private fun startTextTouch(event: MotionEvent, index: Int) {
         strokePointerId = event.getPointerId(index)
@@ -510,7 +513,7 @@ class DrawingView(context: Context) : View(context) {
         textMoved = false
         textDownX = event.getX(index)
         textDownY = event.getY(index)
-        textGrabbed = onTextPress(viewport.toWorldX(textDownX), viewport.toWorldY(textDownY))
+        textGrabbed = tool == Tool.Text && onTextPress(viewport.toWorldX(textDownX), viewport.toWorldY(textDownY))
     }
 
     private fun continueTextTouch(event: MotionEvent) {
@@ -526,8 +529,12 @@ class DrawingView(context: Context) : View(context) {
         val index = event.findPointerIndex(strokePointerId)
         val x = if (index >= 0) event.getX(index) else textDownX
         val y = if (index >= 0) event.getY(index) else textDownY
-        // A cancelled touch (e.g. a palm) counts as "moved", so it never places text.
-        onTextRelease(textMoved || cancelled, viewport.toWorldX(x), viewport.toWorldY(y))
+        // A cancelled touch (e.g. a palm) counts as "moved", so it never places text or fills.
+        if (tool == Tool.Fill) {
+            if (!textMoved && !cancelled) onFillTap(viewport.toWorldX(x), viewport.toWorldY(y))
+        } else {
+            onTextRelease(textMoved || cancelled, viewport.toWorldX(x), viewport.toWorldY(y))
+        }
         strokePointerId = NO_POINTER
         textTouch = false
         textGrabbed = false

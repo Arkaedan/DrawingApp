@@ -83,12 +83,16 @@ enum class LayerKind {
     /** Pieces of text ([Layer.texts]). */
     Text,
 
+    /** Filled areas made with the Fill tool ([Layer.shapes]). */
+    Shapes,
+
     /** One picture to trace over ([Layer.image]). Can't be drawn on or erased. */
     Picture,
 }
 
 /**
- * A layer holds lines ([strokes]), text ([texts]) or one [image], depending on its [kind].
+ * A layer holds lines ([strokes]), text ([texts]), filled areas ([shapes]) or one [image],
+ * depending on its [kind].
  * Picture layers can't be drawn on, which keeps a tracing picture from being changed by accident.
  *
  * Style belongs to the layer: everything on it has the same [color], every line the same
@@ -108,18 +112,21 @@ data class Layer(
     val kind: LayerKind = if (image != null) LayerKind.Picture else LayerKind.Lines,
     val texts: List<TextItem> = emptyList(),
     val textStyle: TextStyle = TextStyle.Default,
+    val shapes: List<Shape> = emptyList(),
 ) {
     init {
         require((kind == LayerKind.Picture) == (image != null)) { "Picture layers (and only they) have an image" }
         require(kind == LayerKind.Lines || strokes.isEmpty()) { "Only Lines layers hold lines" }
         require(kind == LayerKind.Text || texts.isEmpty()) { "Only Text layers hold text" }
+        require(kind == LayerKind.Shapes || shapes.isEmpty()) { "Only Shapes layers hold filled areas" }
     }
 
     val isPicture: Boolean get() = kind == LayerKind.Picture
     val isText: Boolean get() = kind == LayerKind.Text
     val isLines: Boolean get() = kind == LayerKind.Lines
+    val isShapes: Boolean get() = kind == LayerKind.Shapes
 
-    val isEmpty: Boolean get() = strokes.isEmpty() && texts.isEmpty() && image == null
+    val isEmpty: Boolean get() = strokes.isEmpty() && texts.isEmpty() && shapes.isEmpty() && image == null
 
     /** Bounds of one of this layer's lines, including its thickness. */
     fun strokeBounds(stroke: Stroke): Bounds = stroke.pointBounds.inflate(lineWidth / 2f)
@@ -131,6 +138,7 @@ data class Layer(
     fun contentBounds(): Bounds? = when (kind) {
         LayerKind.Picture -> image?.bounds
         LayerKind.Text -> texts.asSequence().map { textBounds(it) }.reduceOrNull { a, b -> a.union(b) }
+        LayerKind.Shapes -> shapes.asSequence().map { it.bounds }.reduceOrNull { a, b -> a.union(b) }
         LayerKind.Lines ->
             strokes.asSequence().map { it.pointBounds }.reduceOrNull { a, b -> a.union(b) }?.inflate(lineWidth / 2f)
     }
@@ -154,6 +162,12 @@ data class Drawing(
 
     fun addStroke(stroke: Stroke, layerId: Long = activeLayerId): Drawing =
         copy(layers = layers.map { if (it.id == layerId) it.copy(strokes = it.strokes + stroke) else it })
+
+    // ---- Fills ----
+
+    /** Adds a filled area to a Shapes layer. */
+    fun addShape(shape: Shape, layerId: Long = activeLayerId): Drawing =
+        updateLayer(layerId) { if (it.isShapes) it.copy(shapes = it.shapes + shape) else it }
 
     // ---- Text ----
 
@@ -238,10 +252,32 @@ data class Drawing(
             Layer(name = "Text ${nextNumber("Text")}", kind = LayerKind.Text, color = color, textStyle = style),
         )
 
-    private fun insertAboveActive(layer: Layer): Drawing {
-        val index = layers.indexOfFirst { it.id == activeLayerId } + 1
-        val newLayers = layers.toMutableList().apply { add(index, layer) }
+    /**
+     * Adds a new empty Shapes (fill) layer and makes it active: just below the active layer if
+     * [below] (so fills sit under the lines), otherwise just above it.
+     */
+    fun addShapesLayer(color: Int, below: Boolean = false): Drawing {
+        val layer = Layer(name = "Fill ${nextNumber("Fill")}", kind = LayerKind.Shapes, color = color)
+        return if (below) insertAt(layers.indexOfFirst { it.id == activeLayerId }, layer) else insertAboveActive(layer)
+    }
+
+    private fun insertAboveActive(layer: Layer): Drawing = insertAt(layers.indexOfFirst { it.id == activeLayerId } + 1, layer)
+
+    private fun insertAt(index: Int, layer: Layer): Drawing {
+        val newLayers = layers.toMutableList().apply { add(index.coerceIn(0, size), layer) }
         return copy(layers = newLayers, activeLayerId = layer.id)
+    }
+
+    /**
+     * The nearest visible layer of [kind] to the active one (looking up the stack first, then
+     * down), or null if there's none. The active layer counts if it's that kind.
+     */
+    fun nearestLayer(kind: LayerKind): Layer? {
+        val index = layers.indexOfFirst { it.id == activeLayerId }
+        if (layers[index].kind == kind) return layers[index]
+        val above = (index + 1 until layers.size).map { layers[it] }
+        val below = (index - 1 downTo 0).map { layers[it] }
+        return (above + below).firstOrNull { it.kind == kind && it.visible }
     }
 
     /**
@@ -309,7 +345,11 @@ data class Drawing(
     private fun nextNumber(prefix: String): Int {
         val pattern = Regex("""^${Regex.escape(prefix)} (\d+)$""")
         val highest = layers.mapNotNull { pattern.find(it.name)?.groupValues?.get(1)?.toIntOrNull() }.maxOrNull() ?: 0
-        val sameKind = if (prefix == "Text") layers.count { it.isText } else layers.count { it.isLines }
+        val sameKind = when (prefix) {
+            "Text" -> layers.count { it.isText }
+            "Fill" -> layers.count { it.isShapes }
+            else -> layers.count { it.isLines }
+        }
         return maxOf(highest, sameKind) + 1
     }
 
