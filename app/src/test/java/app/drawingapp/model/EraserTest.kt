@@ -10,10 +10,10 @@ class EraserTest {
     private val eps = 1e-3f
 
     /** A horizontal line from x=0 to x=100 at y=0, with points every 10 units, width 2. */
-    private fun line() = Stroke(FloatArray(22) { i -> if (i % 2 == 0) (i / 2) * 10f else 0f }, color = 0, width = 2f)
+    private fun line() = Stroke(FloatArray(22) { i -> if (i % 2 == 0) (i / 2) * 10f else 0f })
 
-    private fun drawingWith(vararg strokes: Stroke): Drawing {
-        var d = Drawing.new()
+    private fun drawingWith(vararg strokes: Stroke, lineWidth: Float = 2f): Drawing {
+        var d = Drawing.new(lineWidth = lineWidth)
         for (s in strokes) d = d.addStroke(s)
         return d
     }
@@ -34,7 +34,7 @@ class EraserTest {
     @Test
     fun rubOutCutsAGapEvenBetweenRecordedPoints() {
         // Points at x=0 and x=100 only; erase the middle.
-        val s = Stroke(floatArrayOf(0f, 0f, 100f, 0f), color = 0, width = 2f)
+        val s = Stroke(floatArrayOf(0f, 0f, 100f, 0f))
         val pieces = Eraser.cut(s, cx = 50f, cy = 0f, reach = 10f)!!
         assertEquals(2, pieces.size)
         assertEquals(40f, pieces[0].points[2], eps)
@@ -69,7 +69,7 @@ class EraserTest {
     @Test
     fun wholeLinesRemovesOnlyTouchedStrokes() {
         val touched = line()
-        val farAway = Stroke(floatArrayOf(0f, 500f, 100f, 500f), color = 0, width = 2f)
+        val farAway = Stroke(floatArrayOf(0f, 500f, 100f, 500f))
         val d = drawingWith(touched, farAway)
         val after = Eraser.erase(d, d.activeLayerId, 90f, -20f, 90f, 20f, radius = 3f, mode = EraseMode.WholeLines)
         assertEquals(listOf(farAway), after.activeLayer.strokes)
@@ -78,8 +78,8 @@ class EraserTest {
     @Test
     fun eraserReachesTheEdgeOfAThickLine() {
         // Line is 20 wide, so its edge is 10 from the centre; an eraser of radius 3 centred 12 away touches it.
-        val thick = Stroke(floatArrayOf(0f, 0f, 100f, 0f), color = 0, width = 20f)
-        val d = drawingWith(thick)
+        val thick = Stroke(floatArrayOf(0f, 0f, 100f, 0f))
+        val d = drawingWith(thick, lineWidth = 20f)
         val after = Eraser.erase(d, d.activeLayerId, 50f, 12f, 50f, 12f, radius = 3f, mode = EraseMode.WholeLines)
         assertTrue(after.activeLayer.strokes.isEmpty())
     }
@@ -87,7 +87,7 @@ class EraserTest {
     @Test
     fun fastEraserMovementDoesNotSkipLines() {
         // A vertical line at x=50; the eraser jumps from x=0 to x=100 in one movement.
-        val vertical = Stroke(floatArrayOf(50f, -50f, 50f, 50f), color = 0, width = 2f)
+        val vertical = Stroke(floatArrayOf(50f, -50f, 50f, 50f))
         val d = drawingWith(vertical)
         val after = Eraser.erase(d, d.activeLayerId, 0f, 0f, 100f, 0f, radius = 4f, mode = EraseMode.RubOut)
         assertEquals(2, after.activeLayer.strokes.size)
@@ -95,7 +95,7 @@ class EraserTest {
 
     @Test
     fun singleDotIsErasedWhenTouched() {
-        val dot = Stroke(floatArrayOf(10f, 10f), color = 0, width = 4f)
+        val dot = Stroke(floatArrayOf(10f, 10f))
         assertTrue(Eraser.cut(dot, 12f, 10f, 5f)!!.isEmpty())
         assertNull(Eraser.cut(dot, 30f, 10f, 5f))
     }

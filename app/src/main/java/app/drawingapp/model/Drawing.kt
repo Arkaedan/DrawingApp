@@ -25,15 +25,12 @@ data class Bounds(val left: Float, val top: Float, val right: Float, val bottom:
 
 /**
  * One pen line. Points are stored as x0,y0,x1,y1,... in world coordinates.
+ * Its colour and thickness come from the layer it's on (see [Layer.color], [Layer.lineWidth]).
  * Strokes are immutable, so they can be shared freely between undo steps.
  * Identity (not contents) is what matters, so this is deliberately not a data class.
  */
 class Stroke(
     val points: FloatArray,
-    /** ARGB colour. */
-    val color: Int,
-    /** Line width in world units. */
-    val width: Float,
     val id: Long = Ids.next(),
 ) {
     init {
@@ -42,8 +39,8 @@ class Stroke(
 
     val pointCount: Int get() = points.size / 2
 
-    /** Bounds including the line thickness. */
-    val bounds: Bounds by lazy {
+    /** Bounds of the centre line, not counting the line thickness (see [Layer.strokeBounds]). */
+    val pointBounds: Bounds by lazy {
         var l = Float.POSITIVE_INFINITY
         var t = Float.POSITIVE_INFINITY
         var r = Float.NEGATIVE_INFINITY
@@ -56,7 +53,7 @@ class Stroke(
             if (y < t) t = y
             if (y > b) b = y
         }
-        Bounds(l, t, r, b).inflate(width / 2f)
+        Bounds(l, t, r, b)
     }
 }
 
@@ -81,6 +78,9 @@ class LayerImage(
 /**
  * A layer holds either lines ([strokes]) or one [image]. Picture layers can't be drawn on,
  * which keeps a tracing picture from being changed by accident.
+ *
+ * Style belongs to the layer: every line on it has the same [color] and [lineWidth].
+ * A different colour goes on a different layer.
  */
 data class Layer(
     val name: String,
@@ -89,8 +89,24 @@ data class Layer(
     val opacity: Float = 1f,
     val id: Long = Ids.next(),
     val image: LayerImage? = null,
+    /** ARGB colour of every line on this layer. */
+    val color: Int = DEFAULT_COLOR,
+    /** Thickness of every line on this layer, in world units. */
+    val lineWidth: Float = DEFAULT_LINE_WIDTH,
 ) {
     val isPicture: Boolean get() = image != null
+
+    /** Bounds of one of this layer's lines, including its thickness. */
+    fun strokeBounds(stroke: Stroke): Bounds = stroke.pointBounds.inflate(lineWidth / 2f)
+
+    /** Bounds of everything on this layer, or null if it's empty. */
+    fun contentBounds(): Bounds? =
+        image?.bounds ?: strokes.asSequence().map { it.pointBounds }.reduceOrNull { a, b -> a.union(b) }?.inflate(lineWidth / 2f)
+
+    companion object {
+        const val DEFAULT_COLOR = 0xFF000000.toInt()
+        const val DEFAULT_LINE_WIDTH = 8f
+    }
 }
 
 /** The whole document: an ordered list of layers (first = bottom). */
@@ -114,14 +130,8 @@ data class Drawing(
     fun contentBounds(includeHidden: Boolean = false, includePictures: Boolean = true): Bounds? =
         layers.asSequence()
             .filter { includeHidden || it.visible }
-            .flatMap { layer ->
-                val image = layer.image
-                if (image != null) {
-                    if (includePictures) sequenceOf(image.bounds) else emptySequence()
-                } else {
-                    layer.strokes.asSequence().map { it.bounds }
-                }
-            }
+            .filter { includePictures || !it.isPicture }
+            .mapNotNull { it.contentBounds() }
             .reduceOrNull { a, b -> a.union(b) }
 
     val hasPictures: Boolean get() = layers.any { it.isPicture }
@@ -149,9 +159,9 @@ data class Drawing(
 
     // ---- Layer operations. Each returns the same instance when nothing changes. ----
 
-    /** Adds a new empty layer just above the active one and makes it active. */
-    fun addLayer(): Drawing {
-        val layer = Layer(name = "Layer ${nextLayerNumber()}")
+    /** Adds a new empty layer just above the active one, in the given style, and makes it active. */
+    fun addLayer(color: Int = activeLayer.color, lineWidth: Float = activeLayer.lineWidth): Drawing {
+        val layer = Layer(name = "Layer ${nextLayerNumber()}", color = color, lineWidth = lineWidth)
         val index = layers.indexOfFirst { it.id == activeLayerId } + 1
         val newLayers = layers.toMutableList().apply { add(index, layer) }
         return copy(layers = newLayers, activeLayerId = layer.id)
@@ -191,6 +201,13 @@ data class Drawing(
 
     fun setLayerVisible(id: Long, visible: Boolean) = updateLayer(id) { it.copy(visible = visible) }
 
+    /** Recolours every line on a layer. */
+    fun setLayerColor(id: Long, color: Int) = updateLayer(id) { if (it.isPicture) it else it.copy(color = color) }
+
+    /** Changes the thickness of every line on a layer (the lines keep their shape). */
+    fun setLayerLineWidth(id: Long, width: Float) =
+        updateLayer(id) { if (it.isPicture || width <= 0f) it else it.copy(lineWidth = width) }
+
     fun setLayerOpacity(id: Long, opacity: Float) = updateLayer(id) { it.copy(opacity = opacity.coerceIn(0f, 1f)) }
 
     private fun updateLayer(id: Long, transform: (Layer) -> Layer): Drawing {
@@ -212,8 +229,8 @@ data class Drawing(
     }
 
     companion object {
-        fun new(): Drawing {
-            val layer = Layer(name = "Layer 1")
+        fun new(color: Int = Layer.DEFAULT_COLOR, lineWidth: Float = Layer.DEFAULT_LINE_WIDTH): Drawing {
+            val layer = Layer(name = "Layer 1", color = color, lineWidth = lineWidth)
             return Drawing(layers = listOf(layer), activeLayerId = layer.id)
         }
     }

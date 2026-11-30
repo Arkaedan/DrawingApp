@@ -45,6 +45,7 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
         private set(value) {
             if (value === drawingState.value) return
             drawingState.value = value
+            rememberActiveStyle()
             scheduleSave()
         }
 
@@ -87,7 +88,7 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
                     showDrawing(loaded.title.ifBlank { "Untitled" }, loaded.drawing)
                 } else {
                     // No file yet (e.g. a new drawing that was never changed): start empty.
-                    showDrawing(repo.nextName(), Drawing.new())
+                    showDrawing(repo.nextName(), newDrawing())
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Couldn't open drawing $id", e)
@@ -104,7 +105,7 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val id = repo.newId()
             currentId = id
-            showDrawing(repo.nextName(), Drawing.new())
+            showDrawing(repo.nextName(), newDrawing())
             onReady(id)
         }
     }
@@ -127,6 +128,7 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
     private fun showDrawing(name: String, newDrawing: Drawing) {
         currentName = name
         drawingState.value = newDrawing // not via the setter: loading isn't a change to save
+        rememberActiveStyle()
         history.clear()
         beforeGesture = null
         refreshHistoryState()
@@ -181,11 +183,35 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
     // Tool settings are remembered between sessions (see rememberToolSettings).
     private val prefs = app.getSharedPreferences("tools", Context.MODE_PRIVATE)
 
-    /** ARGB colour of the pen. */
-    var penColor by mutableIntStateOf(prefs.getInt(KEY_PEN_COLOR, Palette.colors.first()))
+    private val density = app.resources.displayMetrics.density
 
-    /** Pen thickness in dp at 100% zoom. Fixed on the drawing, whatever the zoom level. */
-    var penSizeDp by mutableFloatStateOf(prefs.getFloat(KEY_PEN_SIZE, 4f))
+    /**
+     * The last line style used: the style of the most recent drawing layer you were on.
+     * New layers start with it, and a line drawn over a picture gets a new layer in it.
+     * [penSizeDp] is the thickness in dp at 100% zoom (fixed on the drawing, whatever the zoom).
+     */
+    private var penColor by mutableIntStateOf(prefs.getInt(KEY_PEN_COLOR, Palette.colors.first()))
+    private var penSizeDp by mutableFloatStateOf(prefs.getFloat(KEY_PEN_SIZE, 4f))
+
+    /** The layer whose style the colour and size buttons show and change, or null for a picture layer. */
+    private val styledLayer get() = drawing.activeLayer.takeUnless { it.isPicture }
+
+    /** ARGB colour new lines are drawn in: the current layer's colour. */
+    val lineColor: Int get() = styledLayer?.color ?: penColor
+
+    /** Thickness of the current layer's lines, in dp at 100% zoom. */
+    val lineSizeDp: Float get() = styledLayer?.let { it.lineWidth / density } ?: penSizeDp
+
+    /** Thickness of the current layer's lines in world units (what the canvas uses). */
+    val lineWidth: Float get() = styledLayer?.lineWidth ?: (penSizeDp * density)
+
+    private fun rememberActiveStyle() {
+        val layer = styledLayer ?: return
+        penColor = layer.color
+        penSizeDp = layer.lineWidth / density
+    }
+
+    private fun newDrawing() = Drawing.new(penColor, penSizeDp * density)
 
     var tool by mutableStateOf(Tool.Pen)
     var eraseMode by mutableStateOf(
@@ -207,13 +233,39 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
 
     private val history = History<Drawing>()
 
-    fun addStroke(stroke: Stroke) = change(drawing.addStroke(stroke))
+    /**
+     * Adds a finished line to the current layer. If that's a picture, the line goes on a new
+     * layer just above it instead (one undo step), so tracing just works.
+     */
+    fun addStroke(stroke: Stroke) {
+        if (!drawing.activeLayer.isPicture) {
+            change(drawing.addStroke(stroke))
+            return
+        }
+        val withLayer = drawing.addLayer(penColor, penSizeDp * density)
+        change(withLayer.addStroke(stroke))
+        showNotice("Your line went on a new layer, \"${withLayer.activeLayer.name}\", above the picture.")
+    }
 
-    /** Picking a colour means you want to draw, so it also switches back to the pen. */
+    /**
+     * Recolours every line on the current layer. Picking a colour means you want to draw,
+     * so it also switches back to the pen.
+     */
     fun pickColor(color: Int) {
         penColor = color
         tool = Tool.Pen
+        styledLayer?.let { change(drawing.setLayerColor(it.id, color)) }
     }
+
+    /** Called continuously while the size slider moves; [commitLineSize] ends the change. */
+    fun previewLineSize(sizeDp: Float) {
+        penSizeDp = sizeDp
+        val layer = styledLayer ?: return
+        beginGesture()
+        drawing = drawing.setLayerLineWidth(layer.id, sizeDp * density)
+    }
+
+    fun commitLineSize() = endGesture()
 
     /** Colours made with "More colours…", newest first (up to 6), shown under the palette. */
     val recentColors = mutableStateListOf<Int>().apply {
@@ -264,7 +316,7 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
 
     var layersPanelOpen by mutableStateOf(false)
 
-    fun addLayer() = change(drawing.addLayer())
+    fun addLayer() = change(drawing.addLayer(lineColor, lineWidth))
     fun deleteLayer(id: Long) = change(drawing.deleteLayer(id))
     fun renameLayer(id: Long, name: String) = change(drawing.renameLayer(id, name))
     fun moveLayerUp(id: Long) = change(drawing.moveLayer(id, +1))
@@ -288,15 +340,24 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
 
     fun commitLayerOpacity() = endGesture()
 
-    /**
-     * Shown briefly when the pen touches a layer it can't draw on (hidden, or a picture).
-     * Counts up so the same message can re-trigger.
-     */
-    var hiddenLayerNotice by mutableIntStateOf(0)
+    /** A short message shown at the bottom of the screen for a moment, or null. */
+    var notice by mutableStateOf<Notice?>(null)
         private set
 
+    private fun showNotice(text: String) {
+        notice = Notice(text, (notice?.number ?: 0) + 1)
+    }
+
+    /** The pen touched a layer it can't draw or erase on (hidden, or erasing a picture). */
     fun onDrawBlocked() {
-        hiddenLayerNotice++
+        val layer = drawing.activeLayer
+        showNotice(
+            if (layer.visible) {
+                "\"${layer.name}\" is a picture and can't be erased. Choose a drawing layer in Layers."
+            } else {
+                "\"${layer.name}\" is hidden. Show it in Layers to draw on it."
+            },
+        )
     }
 
     // ------------------------------------------------------------------ Pictures
@@ -404,6 +465,9 @@ class DrawingViewModel(app: Application) : AndroidViewModel(app) {
         const val KEY_RECENT_COLORS = "recentColors"
     }
 }
+
+/** A short message for the user. [number] goes up each time, so the same text can show again. */
+data class Notice(val text: String, val number: Int)
 
 object Palette {
     val colors: List<Int> = listOf(

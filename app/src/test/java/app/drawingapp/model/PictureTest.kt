@@ -64,7 +64,7 @@ class PictureTest {
     @Test
     fun exportsCanLeavePicturesOut() {
         val (d, _) = Drawing.new()
-            .addStroke(Stroke(floatArrayOf(0f, 0f, 5f, 5f), 0xFF000000.toInt(), 2f))
+            .addStroke(Stroke(floatArrayOf(0f, 0f, 5f, 5f)))
             .addPicture(image())
         val without = SvgFormat.write(d, "t", includeAppData = false, includePictures = false)
         assertFalse(without.contains("<image"))

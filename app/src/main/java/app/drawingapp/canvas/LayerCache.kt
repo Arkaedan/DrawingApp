@@ -133,7 +133,7 @@ class LayerCache {
             if (layer.strokes.isEmpty()) continue
             val translucent = layer.opacity < 1f
             if (translucent) canvas.saveLayerAlpha(null, (layer.opacity * 255).toInt())
-            renderer.drawStrokes(canvas, layer.strokes, visible)
+            renderer.drawStrokes(canvas, layer, visible)
             if (translucent) canvas.restore()
         }
     }

@@ -11,7 +11,7 @@ sealed interface DrawingChange {
     /** Only lines inside [bounds] (world coordinates) were added or removed. */
     data class Region(val bounds: Bounds) : DrawingChange
 
-    /** Layers were added/removed/reordered, hidden, faded, etc.: redraw everything. */
+    /** Layers were added/removed/reordered, hidden, faded, restyled, etc.: redraw everything. */
     data object Everything : DrawingChange
 }
 
@@ -28,7 +28,9 @@ object DrawingDiff {
             val a = old.layers[i]
             val b = new.layers[i]
             if (a === b) continue
-            if (a.id != b.id || a.visible != b.visible || a.opacity != b.opacity || a.image !== b.image) {
+            if (a.id != b.id || a.visible != b.visible || a.opacity != b.opacity || a.image !== b.image ||
+                a.color != b.color || a.lineWidth != b.lineWidth
+            ) {
                 return DrawingChange.Everything
             }
             if (a.strokes === b.strokes || !b.visible) continue // e.g. only renamed, or hidden
@@ -37,7 +39,7 @@ object DrawingDiff {
             val after = identitySet(b.strokes)
             val removed = a.strokes.filter { it !in after }
             val added = b.strokes.filter { it !in before }
-            changedArea(removed, added)?.let { dirty = dirty?.union(it) ?: it }
+            changedArea(removed, added, pad = b.lineWidth / 2f + 1f)?.let { dirty = dirty?.union(it) ?: it }
         }
         return dirty?.let { DrawingChange.Region(it) } ?: DrawingChange.None
     }
@@ -50,7 +52,7 @@ object DrawingDiff {
      * neighbouring points, since the smooth curve between points depends on them). A brand-new
      * line or a fully erased one has no shared points, so its whole area counts.
      */
-    private fun changedArea(removed: List<Stroke>, added: List<Stroke>): Bounds? {
+    private fun changedArea(removed: List<Stroke>, added: List<Stroke>, pad: Float): Bounds? {
         if (removed.isEmpty() && added.isEmpty()) return null
         val removedPoints = pointKeys(removed)
         val addedPoints = pointKeys(added)
@@ -59,7 +61,6 @@ object DrawingDiff {
             for (s in strokes) {
                 val p = s.points
                 val n = s.pointCount
-                val pad = s.width / 2f + 1f
                 for (i in 0 until n) {
                     if (key(p[2 * i], p[2 * i + 1]) in others) continue
                     // This point changed: it and its neighbours shape the visible line.

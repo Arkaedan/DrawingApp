@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -176,12 +177,25 @@ private fun LayerRow(
                     .weight(1f)
                     .padding(horizontal = 12.dp),
             ) {
-                Text(
-                    text = layer.name,
-                    style = MaterialTheme.typography.bodyLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (!layer.isPicture) {
+                        // Every line on the layer has this colour.
+                        Box(
+                            Modifier
+                                .padding(end = 8.dp)
+                                .size(14.dp)
+                                .clip(CircleShape)
+                                .background(Color(layer.color))
+                                .border(1.dp, Color(0x40000000), CircleShape),
+                        )
+                    }
+                    Text(
+                        text = layer.name,
+                        style = MaterialTheme.typography.bodyLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 val status = when {
                     !layer.visible -> "Hidden"
                     layer.isPicture -> "Picture (for tracing)"
@@ -284,7 +298,7 @@ private fun LayerThumbnail(layer: Layer, bounds: Bounds?, modifier: Modifier = M
             native.translate(-bounds.centerX, -bounds.centerY)
             layer.image?.let { StrokeRenderer.Main.drawPicture(native, it, opacity = 1f) }
             // Keep lines at least ~1 pixel wide so they don't vanish at thumbnail size.
-            StrokeRenderer.Main.drawStrokes(native, layer.strokes, minWidth = 1.2f / scale)
+            StrokeRenderer.Main.drawStrokes(native, layer, minWidth = 1.2f / scale)
             native.restore()
         }
     }

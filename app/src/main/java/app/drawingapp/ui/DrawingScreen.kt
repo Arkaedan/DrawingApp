@@ -53,6 +53,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.drawingapp.DrawingViewModel
+import app.drawingapp.Notice
 import app.drawingapp.Palette
 import app.drawingapp.R
 import app.drawingapp.canvas.DrawingView
@@ -108,8 +109,8 @@ fun DrawingScreen(vm: DrawingViewModel, drawingId: String, onClose: () -> Unit) 
             update = { view ->
                 view.drawing = vm.drawing
                 if (view.adjustingPictureId != vm.adjustingPictureId) view.adjustingPictureId = vm.adjustingPictureId
-                view.penColor = vm.penColor
-                view.penWidth = vm.penSizeDp * density
+                view.penColor = vm.lineColor
+                view.penWidth = vm.lineWidth
                 view.tool = vm.tool
                 view.eraserSizePx = vm.eraserSizeDp * density
             },
@@ -155,10 +156,8 @@ fun DrawingScreen(vm: DrawingViewModel, drawingId: String, onClose: () -> Unit) 
             )
         }
 
-        HiddenLayerNotice(
-            trigger = vm.hiddenLayerNotice,
-            layerName = vm.drawing.activeLayer.name,
-            isPicture = vm.drawing.activeLayer.isPicture,
+        NoticeBubble(
+            notice = vm.notice,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .safeDrawingPadding()
@@ -204,14 +203,17 @@ fun DrawingScreen(vm: DrawingViewModel, drawingId: String, onClose: () -> Unit) 
     }
 }
 
-/** A short message when the pen touches a layer it can't draw on, so it's clear why nothing appears. */
+/**
+ * A short message shown for a few seconds, e.g. when the pen touches a layer it can't draw on
+ * (so it's clear why nothing appears) or when a new layer was made for you.
+ */
 @Composable
-private fun HiddenLayerNotice(trigger: Int, layerName: String, isPicture: Boolean, modifier: Modifier = Modifier) {
+private fun NoticeBubble(notice: Notice?, modifier: Modifier = Modifier) {
     var visible by remember { mutableStateOf(false) }
-    LaunchedEffect(trigger) {
-        if (trigger == 0) return@LaunchedEffect
+    LaunchedEffect(notice) {
+        if (notice == null) return@LaunchedEffect
         visible = true
-        delay(2500)
+        delay(3000)
         visible = false
     }
     if (visible) {
@@ -223,11 +225,7 @@ private fun HiddenLayerNotice(trigger: Int, layerName: String, isPicture: Boolea
             shadowElevation = 4.dp,
         ) {
             Text(
-                text = if (isPicture) {
-                    "\"$layerName\" is a picture. Choose a drawing layer in Layers to draw."
-                } else {
-                    "\"$layerName\" is hidden. Show it in Layers to draw on it."
-                },
+                text = notice?.text.orEmpty(),
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
             )
         }
@@ -335,10 +333,15 @@ private fun Toolbar(
             }
             Separator()
             ColorButton(
-                color = vm.penColor,
+                color = vm.lineColor,
                 recentColors = vm.recentColors,
                 onPick = vm::pickColor,
                 onCustomColor = vm::pickCustomColor,
+                note = if (vm.drawing.activeLayer.isPicture) {
+                    "For your next line, which goes on a new layer above the picture"
+                } else {
+                    "Changes every line on this layer"
+                },
             )
             if (vm.tool == Tool.Eraser) {
                 SizeButton(
@@ -346,15 +349,18 @@ private fun Toolbar(
                     sizeDp = vm.eraserSizeDp,
                     range = MIN_ERASER_DP..MAX_ERASER_DP,
                     onChange = { vm.eraserSizeDp = it },
+                    onChangeFinished = {},
                     preview = { EraserPreview(sizeDp = vm.eraserSizeDp) },
                 )
             } else {
                 SizeButton(
-                    title = "Brush size",
-                    sizeDp = vm.penSizeDp,
+                    title = "Line thickness",
+                    note = "Changes every line on this layer",
+                    sizeDp = vm.lineSizeDp,
                     range = MIN_SIZE_DP..MAX_SIZE_DP,
-                    onChange = { vm.penSizeDp = it },
-                    preview = { BrushPreview(sizeDp = vm.penSizeDp, color = vm.penColor) },
+                    onChange = vm::previewLineSize,
+                    onChangeFinished = vm::commitLineSize,
+                    preview = { BrushPreview(sizeDp = vm.lineSizeDp, color = vm.lineColor) },
                 )
             }
             Separator()
@@ -385,10 +391,24 @@ private fun Separator() {
     )
 }
 
+/**
+ * The current layer's colour. Picking a colour recolours every line on the layer straight away.
+ * (A different colour goes on a different layer: add the layer first, then pick its colour.)
+ */
 @Composable
-private fun ColorButton(color: Int, recentColors: List<Int>, onPick: (Int) -> Unit, onCustomColor: (Int) -> Unit) {
+private fun ColorButton(
+    color: Int,
+    recentColors: List<Int>,
+    onPick: (Int) -> Unit,
+    onCustomColor: (Int) -> Unit,
+    note: String,
+) {
     var open by remember { mutableStateOf(false) }
     var customOpen by remember { mutableStateOf(false) }
+    val pick: (Int) -> Unit = {
+        onPick(it)
+        open = false
+    }
     if (customOpen) {
         CustomColorDialog(
             initialColor = color,
@@ -415,14 +435,18 @@ private fun ColorButton(color: Int, recentColors: List<Int>, onPick: (Int) -> Un
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("Colour", style = MaterialTheme.typography.titleSmall)
+                Column {
+                    Text("Colour", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        note,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 Palette.colors.chunked(6).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         row.forEach { swatch ->
-                            Swatch(color = swatch, selected = swatch == color) {
-                                onPick(swatch)
-                                open = false
-                            }
+                            Swatch(color = swatch, selected = swatch == color) { pick(swatch) }
                         }
                     }
                 }
@@ -430,10 +454,7 @@ private fun ColorButton(color: Int, recentColors: List<Int>, onPick: (Int) -> Un
                     Text("Your colours", style = MaterialTheme.typography.titleSmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         recentColors.forEach { swatch ->
-                            Swatch(color = swatch, selected = swatch == color) {
-                                onPick(swatch)
-                                open = false
-                            }
+                            Swatch(color = swatch, selected = swatch == color) { pick(swatch) }
                         }
                     }
                 }
@@ -536,6 +557,8 @@ private fun SizeButton(
     sizeDp: Float,
     range: ClosedFloatingPointRange<Float>,
     onChange: (Float) -> Unit,
+    onChangeFinished: () -> Unit,
+    note: String? = null,
     preview: @Composable () -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
@@ -564,8 +587,20 @@ private fun SizeButton(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
                 Text("$title: ${sizeDp.roundToInt()}", style = MaterialTheme.typography.titleSmall)
+                if (note != null) {
+                    Text(
+                        note,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 preview()
-                Slider(value = sizeDp, onValueChange = onChange, valueRange = range)
+                Slider(
+                    value = sizeDp,
+                    onValueChange = onChange,
+                    onValueChangeFinished = onChangeFinished,
+                    valueRange = range,
+                )
             }
         }
     }

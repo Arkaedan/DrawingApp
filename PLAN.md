@@ -10,6 +10,7 @@ image tracing, SVG save and PNG export. Simple, intuitive UI comes before advanc
 | Platform | Native Android app |
 | Line width | Same width for the whole line (no pressure) — chosen size only |
 | Brush size vs zoom | Brush size is fixed on the drawing (size at 100% zoom), so line thickness stays consistent however you zoom while working |
+| Layer styles | Colour and thickness (or font, size, weight) belong to the layer. One colour per layer; a different colour goes on a new layer |
 | Eraser | Two modes with a toggle: **rub out** (removes only what you touch) and **whole line** |
 | Canvas | Infinite canvas, pan and zoom with fingers |
 | Install during development | USB cable from this PC (`adb install`) |
@@ -47,8 +48,9 @@ image tracing, SVG save and PNG export. Simple, intuitive UI comes before advanc
 
 ## How it works inside (short version)
 
-- A drawing = a list of **layers**. A layer holds **strokes** (or one **image**, for tracing).
-- A stroke = list of points + colour + width. It's drawn as a smoothed curve through the points.
+- A drawing = a list of **layers**. A layer has a kind (Lines, Text, Shapes, Picture) and a style,
+  and holds **strokes**, **text**, **shapes** or one **image** (for tracing).
+- A stroke = list of points, drawn with its layer's colour and width. It's drawn as a smoothed curve through the points.
 - **Infinite canvas:** strokes live in "world" coordinates. Panning/zooming only changes the view.
 - **Whole-line eraser:** any stroke the eraser touches is removed.
 - **Rub-out eraser:** strokes are cut where the eraser passes, leaving the remaining pieces
@@ -83,6 +85,65 @@ Each phase ends with something you can try on the tablet.
    - "More colours…" colour maker; your colours and tool settings are remembered.
    - Still to do from your own testing: anything that feels awkward with the real pen.
 
+8. ✅ **Layer types & layer styles.** Style belongs to the layer, not to each line.
+   *Done for Lines and Picture layers. The + kind chooser and the Text/Shapes kinds arrive with
+   their tools in phases 9 and 10.*
+   - Four kinds of layer: **Lines**, **Text**, **Shapes** (fills) and **Picture** (as now).
+   - Each layer has **one colour**. Lines layers also have one line thickness; Text layers one
+     font, size and weight (regular/bold).
+   - Tapping a colour swatch, or making one in "More colours…", **recolours the current layer
+     straight away**. Moving the size slider re-thickens every line on it. This is how you
+     change the colour or thickness of lines you've already drawn.
+   - For a different colour, add a new layer first (Layers → Add layer), then pick its colour.
+     (A "New layer in this colour" option in the colour menu was tried and dropped as unneeded.)
+   - Layers panel: + asks which kind (Lines / Text / Shapes); each row shows a kind icon and a
+     colour dot.
+   - Each tool works on its own kind of layer. Using a tool on the wrong kind makes the right
+     kind for you, with a short message ("Made Text layer 1"):
+     Pen → new Lines layer just above · Text → new Text layer just above ·
+     Fill → new Shapes layer just *below* the current Lines layer, so colour sits under lines.
+     New layers start with the last style used for that kind.
+   - Erasers work on the current layer, as now (Lines and Shapes layers).
+   - **Splitting:** opening a drawing where one layer has several colours or thicknesses (older
+     drawings, and later SVGs from other apps) splits it into one layer per style, keeping the
+     original name with a number added. Where lines of different colours cross, which one is on
+     top can change.
+   - Saved in the SVG with the style on the layer group, so it's tidy in Inkscape too.
+   - Changing a layer's style is one undo step (a slider drag counts as one).
+9. **Text.** A new **Text** tool, working on Text layers.
+   - Tap where you want it, type with the on-screen keyboard (Enter for a new line), tap Done.
+   - Layer style: four fonts — plain (sans-serif), serif, handwriting-style and monospace —
+     plus size, regular/bold and colour. Every piece of text on the layer uses it.
+   - Tap existing text with the Text tool to edit the words; drag it with the pen to move it.
+   - Erasers remove a whole piece of text if they touch it (letters can't be cut in half).
+   - Saved in the SVG as real `<text>`, so it stays editable. PNG export looks exactly like the
+     app. Other programs opening the SVG may show a similar-looking font if they don't have the
+     same one (handwriting style varies most).
+10. **Fill.** A new **Fill** tool (paint bucket), working on Shapes layers.
+    - Tap inside a closed-in area with the pen and it fills with the Shapes layer's colour.
+    - Lines on **all visible Lines layers** count as edges. So line art stays on its layer and
+      colour goes on Shapes layers underneath. Text and traced pictures are ignored.
+    - Small gaps in your lines are closed automatically so the colour doesn't leak out.
+    - If the area isn't closed in within what's on screen, nothing happens and a short message
+      explains (zoom out or close the gap).
+    - The result is saved as a smooth vector shape, so it stays crisp when zoomed and in SVG.
+      Shapes slightly overlap the middle of the edge lines, so there's no white halo.
+    - Erasers on a Shapes layer remove whole shapes they touch.
+11. **Open SVGs from other apps.** Import an SVG file as a new drawing (from the home screen) or
+    into the current one.
+    - Supports the common parts of SVG: paths, lines, polylines, polygons, rectangles, circles
+      and ellipses with solid colours, plus groups, transforms and Inkscape layers. Curves are
+      turned into closely spaced points. Outlines become Lines layers, filled areas Shapes
+      layers, text Text layers — split into one layer per style (the phase 8 splitting).
+    - Not supported (left out, with a note saying how many items were skipped): gradients,
+      patterns, dashed lines, masks/clipping, filters, embedded pictures, varied line ends.
+      Shapes with both a fill and an outline become one of each.
+    - Tested against files exported from Inkscape and a few icon sets.
+
+Inside the app, phase 8 changes a layer from "a list of lines" to "a kind, a style and a list of
+things" (lines, text or shapes), so everything — undo, erasing, saving, export, thumbnails,
+the fast drawing cache — handles all of them.
+
 ### Ideas for later
 
 - Front-buffered rendering (Android's lowest-latency drawing mode) if the pen still lags.
@@ -106,5 +167,4 @@ Each phase ends with something you can try on the tablet.
 
 ## Possible later additions (not planned now)
 
-Pressure-sensitive lines, shapes/straight-line tool, fill bucket, selection/move tool,
-opening arbitrary SVGs from other apps.
+Pressure-sensitive lines, shapes/straight-line tool, a Select tool (move lines between layers).

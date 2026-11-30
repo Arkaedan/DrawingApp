@@ -6,6 +6,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import app.drawingapp.model.Bounds
 import app.drawingapp.model.Drawing
+import app.drawingapp.model.Layer
 import app.drawingapp.model.LayerImage
 import app.drawingapp.model.Stroke
 import java.util.WeakHashMap
@@ -31,25 +32,26 @@ class StrokeRenderer {
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
     /**
-     * Draws [strokes], skipping any outside [visible] (if given).
+     * Draws a layer's lines in the layer's style, skipping any outside [visible] (if given).
      * [minWidth] keeps very thin lines visible when drawn very small, e.g. in thumbnails.
      */
-    fun drawStrokes(canvas: Canvas, strokes: List<Stroke>, visible: Bounds? = null, minWidth: Float = 0f) {
-        for (stroke in strokes) {
-            if (visible != null && !intersects(stroke.bounds, visible)) continue
-            drawStroke(canvas, stroke, minWidth)
+    fun drawStrokes(canvas: Canvas, layer: Layer, visible: Bounds? = null, minWidth: Float = 0f) {
+        val width = maxOf(layer.lineWidth, minWidth)
+        val pad = width / 2f
+        for (stroke in layer.strokes) {
+            if (visible != null && !intersects(stroke.pointBounds, pad, visible)) continue
+            drawStroke(canvas, stroke, layer.color, width)
         }
     }
 
-    fun drawStroke(canvas: Canvas, stroke: Stroke, minWidth: Float = 0f) {
-        val width = maxOf(stroke.width, minWidth)
+    fun drawStroke(canvas: Canvas, stroke: Stroke, color: Int, width: Float) {
         if (stroke.pointCount == 1) {
-            dotPaint.color = stroke.color
+            dotPaint.color = color
             canvas.drawCircle(stroke.points[0], stroke.points[1], width / 2f, dotPaint)
             return
         }
         val path = pathCache.getOrPut(stroke) { StrokePaths.build(stroke.points, stroke.points.size) }
-        strokePaint.color = stroke.color
+        strokePaint.color = color
         strokePaint.strokeWidth = width
         canvas.drawPath(path, strokePaint)
     }
@@ -66,7 +68,7 @@ class StrokeRenderer {
             if (layer.strokes.isEmpty()) continue
             val translucent = layer.opacity < 1f
             if (translucent) canvas.saveLayerAlpha(null, (layer.opacity * 255).toInt())
-            drawStrokes(canvas, layer.strokes, minWidth = minWidth)
+            drawStrokes(canvas, layer, minWidth = minWidth)
             if (translucent) canvas.restore()
         }
     }
@@ -95,6 +97,7 @@ class StrokeRenderer {
         canvas.drawPath(scratch, strokePaint)
     }
 
-    private fun intersects(a: Bounds, b: Bounds) =
-        a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top
+    /** True if [a], grown by [pad] on every side, overlaps [b]. */
+    private fun intersects(a: Bounds, pad: Float, b: Bounds) =
+        a.left - pad <= b.right && a.right + pad >= b.left && a.top - pad <= b.bottom && a.bottom + pad >= b.top
 }

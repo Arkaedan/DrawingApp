@@ -38,6 +38,8 @@ object Eraser {
         val step = max(radius / 2f, 0.01f)
         val steps = max(1, ceil(length / step).toInt())
 
+        // A line counts as touched when the eraser reaches its edge, not just its centre.
+        val reach = radius + layer.lineWidth / 2f
         var strokes = layer.strokes
         var changed = false
         for (k in 0..steps) {
@@ -47,12 +49,10 @@ object Eraser {
             val next = ArrayList<Stroke>(strokes.size + 2)
             var changedHere = false
             for (stroke in strokes) {
-                if (!nearBounds(stroke.bounds, cx, cy, radius)) {
+                if (!nearBounds(stroke.pointBounds, cx, cy, reach)) {
                     next += stroke
                     continue
                 }
-                // A line counts as touched when the eraser reaches its edge, not just its centre.
-                val reach = radius + stroke.width / 2f
                 when (mode) {
                     EraseMode.WholeLines ->
                         if (touches(stroke, cx, cy, reach)) changedHere = true else next += stroke
@@ -104,7 +104,7 @@ object Eraser {
 
         fun flush() {
             if (current.size >= 2 && current.length() > MIN_PIECE_LENGTH) {
-                pieces += Stroke(current.toArray(), stroke.color, stroke.width)
+                pieces += Stroke(current.toArray())
             }
             current.clear()
         }

@@ -76,7 +76,7 @@ class LayerOpsTest {
     @Test
     fun strokesGoToTheActiveLayer() {
         val d = Drawing.new().addLayer()
-        val s = Stroke(floatArrayOf(0f, 0f), color = 0, width = 1f)
+        val s = Stroke(floatArrayOf(0f, 0f))
         val after = d.addStroke(s)
         assertEquals(0, after.layers[0].strokes.size)
         assertEquals(1, after.layers[1].strokes.size)

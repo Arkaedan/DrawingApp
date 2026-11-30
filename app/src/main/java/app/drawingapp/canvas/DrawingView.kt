@@ -40,7 +40,7 @@ class DrawingView(context: Context) : View(context) {
             invalidate()
         }
 
-    /** ARGB colour for new strokes. */
+    /** ARGB colour new lines are drawn in: the active layer's colour (set from outside). */
     var penColor: Int = Color.BLACK
 
     /**
@@ -60,7 +60,10 @@ class DrawingView(context: Context) : View(context) {
     /** Eraser diameter in screen pixels. The eraser is sized to the screen, so zooming in gives finer erasing. */
     var eraserSizePx: Float = 60f
 
-    /** Called when the pen lifts, with the finished stroke in world coordinates. */
+    /**
+     * Called when the pen lifts, with the finished stroke in world coordinates.
+     * It belongs on the active layer (or a new layer above it, if that's a picture).
+     */
     var onStrokeFinished: (Stroke) -> Unit = {}
 
     /** Erasing: start, each movement (world coordinates and eraser radius), end. */
@@ -68,7 +71,7 @@ class DrawingView(context: Context) : View(context) {
     var onErase: (x0: Float, y0: Float, x1: Float, y1: Float, radius: Float) -> Unit = { _, _, _, _, _ -> }
     var onEraseEnd: () -> Unit = {}
 
-    /** Called when the pen touches down but the active layer is hidden or a picture, so nothing can be drawn. */
+    /** Called when the pen touches down but can't draw or erase: the layer is hidden, or erasing a picture. */
     var onDrawBlocked: () -> Unit = {}
 
     /**
@@ -241,13 +244,11 @@ class DrawingView(context: Context) : View(context) {
             canvas.save()
             canvas.translate(viewport.offsetX, viewport.offsetY)
             canvas.scale(viewport.scale, viewport.scale)
-            val opacity = drawing.activeLayer.opacity
+            // A line drawn over a picture goes on a new layer just above it, at full opacity.
+            val active = drawing.activeLayer
+            val opacity = if (active.isPicture) 1f else active.opacity
             if (opacity < 1f) canvas.saveLayerAlpha(null, (opacity * 255).toInt())
-            pendingStroke?.let { StrokeRenderer.Main.drawStroke(canvas, it) }
-            if (drawingLive) {
-                val size = livePointsWithPrediction()
-                StrokeRenderer.Main.drawLive(canvas, points, size, currentColor, currentWidth, currentPath)
-            }
+            drawLiveLine(canvas)
             if (opacity < 1f) canvas.restore()
             canvas.restore()
         }
@@ -265,30 +266,35 @@ class DrawingView(context: Context) : View(context) {
         val drawingLive = strokePointerId != NO_POINTER && !erasing
         for (layer in drawing.layers) {
             if (!layer.visible) continue
-            val image = layer.image
-            if (image != null) {
-                if (intersects(image.bounds, visible)) StrokeRenderer.Main.drawPicture(canvas, image, layer.opacity)
-                continue
-            }
             val isActive = layer.id == drawing.activeLayerId
             // The line being drawn belongs to the active layer, so draw it there:
             // under the layers above, and with this layer's opacity.
             val hasLive = isActive && (drawingLive || pendingStroke != null)
+            val image = layer.image
+            if (image != null) {
+                if (intersects(image.bounds, visible)) StrokeRenderer.Main.drawPicture(canvas, image, layer.opacity)
+                // A line drawn over a picture goes on a new layer just above it, at full opacity.
+                if (hasLive) drawLiveLine(canvas)
+                continue
+            }
             if (layer.strokes.isEmpty() && !hasLive) continue
 
             val translucent = layer.opacity < 1f
             if (translucent) canvas.saveLayerAlpha(null, (layer.opacity * 255).toInt())
-            StrokeRenderer.Main.drawStrokes(canvas, layer.strokes, visible)
-            if (isActive) {
-                pendingStroke?.let { StrokeRenderer.Main.drawStroke(canvas, it) }
-                if (drawingLive) {
-                    val size = livePointsWithPrediction()
-                    StrokeRenderer.Main.drawLive(canvas, points, size, currentColor, currentWidth, currentPath)
-                }
-            }
+            StrokeRenderer.Main.drawStrokes(canvas, layer, visible)
+            if (hasLive) drawLiveLine(canvas)
             if (translucent) canvas.restore()
         }
         canvas.restore()
+    }
+
+    /** The line being drawn (or just finished), in the style it's being drawn with. Canvas is in world coordinates. */
+    private fun drawLiveLine(canvas: Canvas) {
+        pendingStroke?.let { StrokeRenderer.Main.drawStroke(canvas, it, currentColor, currentWidth) }
+        if (strokePointerId != NO_POINTER && !erasing) {
+            val size = livePointsWithPrediction()
+            StrokeRenderer.Main.drawLive(canvas, points, size, currentColor, currentWidth, currentPath)
+        }
     }
 
     /** A light dot grid so you can see the canvas move. Spacing doubles/halves to stay comfortable. */
@@ -332,9 +338,11 @@ class DrawingView(context: Context) : View(context) {
                 if (isPen(event.getToolType(index))) {
                     if (strokePointerId == NO_POINTER) {
                         stopFingerGesture()
-                        if (!drawing.activeLayer.visible || drawing.activeLayer.isPicture) {
+                        val active = drawing.activeLayer
+                        if (!active.visible || (active.isPicture && shouldErase(event, index))) {
                             // Drawing on a hidden layer would be invisible and confusing, and
-                            // picture layers are kept safe from accidental marks.
+                            // picture layers can't be erased. (Drawing on a picture layer puts
+                            // the line on a new layer above it.)
                             onDrawBlocked()
                         } else if (shouldErase(event, index)) {
                             startErase(event, index)
@@ -515,7 +523,7 @@ class DrawingView(context: Context) : View(context) {
 
     private fun finishStroke() {
         if (pointsSize >= 2) {
-            val stroke = Stroke(points.copyOf(pointsSize), currentColor, currentWidth)
+            val stroke = Stroke(points.copyOf(pointsSize))
             pendingStroke = stroke
             onStrokeFinished(stroke)
         }

@@ -17,21 +17,27 @@ trace over pictures, and save your work as SVG or PNG.
   - **←** back to My drawings
   - **Pen** and **Eraser**. With the eraser selected, tap **Rub out ▾** to switch between
     rubbing out just what you touch and removing whole lines.
-  - **Colour**: 12 colours, plus **More colours…** to make your own (it's remembered under
-    "Your colours").
-  - **Size**: brush or eraser size, with a preview.
+  - **Colour**: the current layer's colour. Every line on a layer has the same colour, so
+    picking one recolours the whole layer straight away. For a different colour, add a new
+    layer in **Layers** first, then pick its colour. 12 colours, plus **More colours…** to make
+    your own (it's remembered under "Your colours").
+  - **Size**: the current layer's line thickness (changes every line on it), or the eraser
+    size, with a preview.
   - **Undo** / **Redo**.
   - **Zoom %**: tap for "Show whole drawing" or "Zoom to 100%".
 - Hold the **S Pen side button** while drawing to erase.
 - Line thickness is fixed on the drawing, so lines stay the same thickness however far you zoom.
 
 **Layers** (top right): add, hide (eye), fade (opacity), rename, move up/down and delete layers.
-The button shows which layer you're drawing on.
+The button shows which layer you're drawing on; the dot next to each layer is its colour.
+Drawings made before layer styles, where one layer mixed colours or thicknesses, are split into
+one layer per style when opened (e.g. "Layer 2" and "Layer 2 (2)").
 
 **Add picture** (top right): pick a photo to trace over. It goes on its own layer at the
 bottom, faded to 50%. Drag it into place, pinch to resize, then tap **Done**. Use
-"Move or resize picture" in its layer menu to adjust it later. You can't draw on a picture layer by
-accident.
+"Move or resize picture" in its layer menu to adjust it later. A picture can't be erased or
+changed by accident: drawing while a picture layer is chosen puts your line on a new layer just
+above it.
 
 **Export** (top right): choose **Picture (PNG)** or **Vector (SVG)**, size and background, then
 **Share…** to another app or **Save to tablet…**. Exports contain what you see: hidden layers

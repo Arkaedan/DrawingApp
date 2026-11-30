@@ -5,11 +5,14 @@ import app.drawingapp.model.Drawing
 import app.drawingapp.model.Layer
 import app.drawingapp.model.LayerImage
 import java.util.Base64
+import app.drawingapp.model.LayerSplitter
 import app.drawingapp.model.Stroke
+import app.drawingapp.model.StyledStroke
 import org.w3c.dom.Element
 import java.io.InputStream
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 /**
@@ -17,8 +20,12 @@ import kotlin.math.roundToLong
  *
  * - Each layer is a `<g>` marked as a layer the way Inkscape does it, so files open with
  *   their layers in Inkscape and display correctly in any browser.
+ * - The layer's line style (colour, thickness, round ends) is set once on its `<g>`, which
+ *   every line inside inherits.
  * - Each line is a smooth `<path>`. It also carries its exact pen points in a `da:points`
  *   attribute, so the app can reopen the file without any loss.
+ * - Reading also accepts a style on each `<path>` (files from before layer styles). Lines
+ *   with different styles on one layer are split into one layer per style.
  */
 object SvgFormat {
     const val NS_SVG = "http://www.w3.org/2000/svg"
@@ -78,6 +85,7 @@ object SvgFormat {
             if (layer.opacity < 1f) sb.append(" opacity=\"").num(layer.opacity, 3).append('"')
             if (!layer.visible) sb.append(" style=\"display:none\"")
             if (includeAppData && layer.id == drawing.activeLayerId) sb.append(" da:active=\"true\"")
+            if (!layer.isPicture) writeLineStyle(sb, layer)
             sb.append(">\n")
             layer.image?.let { writeImage(sb, it) }
             for (stroke in layer.strokes) writeStroke(sb, stroke, includeAppData)
@@ -94,6 +102,15 @@ object SvgFormat {
             .append("\" preserveAspectRatio=\"none\" xlink:href=\"data:").append(image.mimeType).append(";base64,")
             .append(Base64.getEncoder().encodeToString(image.bytes))
             .append("\"/>\n")
+    }
+
+    /** The layer's line style, as attributes on its `<g>` that every line inside inherits. */
+    private fun writeLineStyle(sb: StringBuilder, layer: Layer) {
+        sb.append(" fill=\"none\" stroke=\"").append(hexColor(layer.color)).append('"')
+        val alpha = (layer.color ushr 24) and 0xFF
+        if (alpha < 255) sb.append(" stroke-opacity=\"").num(alpha / 255f, 3).append('"')
+        sb.append(" stroke-width=\"").num(layer.lineWidth).append('"')
+        sb.append(" stroke-linecap=\"round\" stroke-linejoin=\"round\"")
     }
 
     private fun writeStroke(sb: StringBuilder, stroke: Stroke, includeAppData: Boolean) {
@@ -116,11 +133,6 @@ object SvgFormat {
             }
         }
         sb.append('"')
-        sb.append(" fill=\"none\" stroke=\"").append(hexColor(stroke.color)).append('"')
-        val alpha = (stroke.color ushr 24) and 0xFF
-        if (alpha < 255) sb.append(" stroke-opacity=\"").num(alpha / 255f, 3).append('"')
-        sb.append(" stroke-width=\"").num(stroke.width).append('"')
-        sb.append(" stroke-linecap=\"round\" stroke-linejoin=\"round\"")
         if (includeAppData) {
             sb.append(" da:points=\"")
             for (i in 0 until n) {
@@ -157,14 +169,20 @@ object SvgFormat {
                     val name = el.getAttributeNS(NS_INKSCAPE, "label").ifEmpty { "Layer ${layers.size + 1}" }
                     val visible = !el.getAttribute("style").replace(" ", "").contains("display:none")
                     val opacity = el.getAttribute("opacity").toFloatOrNull()?.coerceIn(0f, 1f) ?: 1f
-                    val strokes = el.childElements()
+                    val layerStyle = readLineStyle(el, inherited = null)
+                    val lines = el.childElements()
                         .filter { it.localName == "path" }
-                        .mapNotNull { readStroke(it) }
+                        .mapNotNull { readStroke(it, layerStyle) }
                         .toList()
                     val image = el.childElements().firstOrNull { it.localName == "image" }?.let { readImage(it) }
-                    val layer = Layer(name = name, strokes = strokes, visible = visible, opacity = opacity, image = image)
-                    if (el.getAttributeNS(NS_APP, "active") == "true") activeId = layer.id
-                    layers += layer
+                    val template = Layer(
+                        name = name, visible = visible, opacity = opacity, image = image,
+                        color = layerStyle.color, lineWidth = layerStyle.width,
+                    )
+                    val pieces = if (image != null) listOf(template) else LayerSplitter.split(template, lines)
+                    // If the active layer was split, its top piece becomes the active layer.
+                    if (el.getAttributeNS(NS_APP, "active") == "true") activeId = pieces.last().id
+                    layers += pieces
                 }
             }
         }
@@ -186,17 +204,32 @@ object SvgFormat {
         return LayerImage(bytes, match.groupValues[1], num("x") ?: 0f, num("y") ?: 0f, width, height)
     }
 
-    private fun readStroke(el: Element): Stroke? {
+    private class LineStyle(val color: Int, val width: Float)
+
+    /**
+     * The line style set on [el], with anything it doesn't set taken from [inherited]
+     * (or the defaults, for a layer's `<g>`).
+     */
+    private fun readLineStyle(el: Element, inherited: LineStyle?): LineStyle {
+        // Colour and its opacity are separate attributes in SVG, and each is inherited on its own.
+        val inheritedColor = inherited?.color ?: Layer.DEFAULT_COLOR
+        val rgb = (parseHexColor(el.getAttribute("stroke")) ?: inheritedColor) and 0x00FFFFFF
+        val alpha = el.getAttribute("stroke-opacity").toFloatOrNull()
+            ?.let { (it.coerceIn(0f, 1f) * 255).roundToInt() }
+            ?: (inheritedColor ushr 24)
+        val color = (alpha shl 24) or rgb
+        val width = el.getAttribute("stroke-width").toFloatOrNull()?.takeIf { it > 0f }
+            ?: inherited?.width ?: Layer.DEFAULT_LINE_WIDTH
+        return LineStyle(color, width)
+    }
+
+    private fun readStroke(el: Element, layerStyle: LineStyle): StyledStroke? {
         val pointsText = el.getAttributeNS(NS_APP, "points")
         if (pointsText.isBlank()) return null
         val values = pointsText.trim().split(' ', ',').filter { it.isNotEmpty() }.map { it.toFloat() }
         if (values.size < 2 || values.size % 2 != 0) return null
-        var color = parseHexColor(el.getAttribute("stroke")) ?: 0xFF000000.toInt()
-        el.getAttribute("stroke-opacity").toFloatOrNull()?.let { a ->
-            color = (color and 0x00FFFFFF) or ((a.coerceIn(0f, 1f) * 255).toInt() shl 24)
-        }
-        val width = el.getAttribute("stroke-width").toFloatOrNull() ?: 1f
-        return Stroke(values.toFloatArray(), color, width)
+        val style = readLineStyle(el, inherited = layerStyle)
+        return StyledStroke(Stroke(values.toFloatArray()), style.color, style.width)
     }
 
     // ------------------------------------------------------------------ Helpers

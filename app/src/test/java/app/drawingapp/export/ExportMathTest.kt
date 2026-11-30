@@ -54,8 +54,8 @@ class ExportMathTest {
 
     @Test
     fun svgExportCanHaveAWhiteBackgroundAndSkipsHiddenLayers() {
-        val visible = Layer("Ink", listOf(Stroke(floatArrayOf(0f, 0f, 100f, 0f), 0xFF000000.toInt(), 4f)))
-        val hidden = Layer("Secret", listOf(Stroke(floatArrayOf(5000f, 5000f), 0xFF000000.toInt(), 4f)), visible = false)
+        val visible = Layer("Ink", listOf(Stroke(floatArrayOf(0f, 0f, 100f, 0f))), lineWidth = 4f)
+        val hidden = Layer("Secret", listOf(Stroke(floatArrayOf(5000f, 5000f))), visible = false)
         val drawing = Drawing(listOf(visible, hidden), visible.id)
 
         val svg = SvgFormat.write(drawing, "t", includeHidden = false, includeAppData = false, background = 0xFFFFFFFF.toInt())
